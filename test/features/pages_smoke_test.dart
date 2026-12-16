@@ -1,0 +1,104 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:wordbook/app/di/feature_providers.dart';
+import 'package:wordbook/core/failure.dart';
+import 'package:wordbook/domain/entities/word_book.dart';
+import 'package:wordbook/domain/repositories/repositories.dart';
+import 'package:wordbook/domain/repositories/study_overview.dart';
+import 'package:wordbook/features/bootstrap/database_error_page.dart';
+import 'package:wordbook/features/books/books_page.dart';
+import 'package:wordbook/features/common/app_theme.dart';
+import 'package:wordbook/features/stats/stats_page.dart';
+
+void main() {
+  testWidgets('词书空态：给出导入与新建两条路径', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          booksOverviewProvider.overrideWith((ref) async => const <BookOverview>[]),
+        ],
+        child: MaterialApp(theme: AppTheme.light(), home: const BooksPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('还没有词书'), findsOneWidget);
+    expect(find.text('导入词书'), findsOneWidget);
+    expect(find.text('新建空白词书'), findsOneWidget);
+    expect(find.textContaining('不需要联网，也不需要 AI'), findsOneWidget);
+  });
+
+  testWidgets('统计总览：四项指标与 7 天数据可见', (tester) async {
+    final overview = BookOverview(
+      book: WordBook(
+        id: 'b1',
+        name: '考研核心',
+        dailyNewLimit: 20,
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      ),
+      stats: const BookStats(total: 100, learned: 40, dueToday: 6, mastered: 20),
+      learnedTodayNew: 9,
+      reviewedToday: 12,
+      wrongCount: 7,
+      userDefinitionWords: 60,
+      dictDefinitionWords: 40,
+      missingDefinitionWords: 0,
+      totalReviews: 80,
+      correctReviews: 60,
+    );
+    final summary = StudySummary(
+      books: [overview],
+      learnedToday: 12,
+      dueToday: 6,
+      wrongTotal: 7,
+      totalWords: 100,
+      streakDays: 3,
+      last7Days: const [
+        DailyCount(day: '2026-12-10', newWords: 2, reviews: 4, wrong: 1),
+        DailyCount(day: '2026-12-11', newWords: 3, reviews: 5, wrong: 0),
+        DailyCount(day: '2026-12-12', newWords: 0, reviews: 2, wrong: 0),
+        DailyCount(day: '2026-12-13', newWords: 1, reviews: 1, wrong: 0),
+        DailyCount(day: '2026-12-14', newWords: 2, reviews: 3, wrong: 1),
+        DailyCount(day: '2026-12-15', newWords: 1, reviews: 2, wrong: 0),
+        DailyCount(day: '2026-12-16', newWords: 3, reviews: 4, wrong: 1),
+      ],
+      activeDays: const {'2026-12-10', '2026-12-11', '2026-12-16'},
+      totalReviews: 80,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [studySummaryProvider.overrideWith((ref) async => summary)],
+        child: MaterialApp(theme: AppTheme.light(), home: const StatsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('今日已学词'), findsOneWidget);
+    expect(find.text('12'), findsWidgets);
+    expect(find.text('连续打卡'), findsOneWidget);
+    expect(find.text('3 天'), findsOneWidget);
+    expect(find.text('近 7 天'), findsOneWidget);
+
+    await tester.tap(find.text('分词书'));
+    await tester.pumpAndSettle();
+    expect(find.text('考研核心'), findsOneWidget);
+  });
+
+  testWidgets('数据库阻断页：旧库提示卸载重装', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const DatabaseErrorPage(
+            error: DatabaseFailure('检测到开发期旧库（v3）。请卸载重装以使用 v4 基线建库。'),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('数据库无法使用'), findsOneWidget);
+    expect(find.textContaining('卸载重装'), findsWidgets);
+    expect(find.text('重试'), findsOneWidget);
+  });
+}

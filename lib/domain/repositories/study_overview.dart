@@ -1,0 +1,84 @@
+import '../entities/word_book.dart';
+import 'repositories.dart';
+
+/// 词书列表/计划页共用的聚合视图（一次查询装好所有展示数字）。
+class BookOverview {
+  const BookOverview({
+    required this.book,
+    required this.stats,
+    required this.learnedTodayNew,
+    required this.reviewedToday,
+    required this.wrongCount,
+    required this.userDefinitionWords,
+    required this.dictDefinitionWords,
+    required this.missingDefinitionWords,
+    required this.totalReviews,
+    required this.correctReviews,
+    this.lastReviewedAt,
+  });
+
+  final WordBook book;
+  final BookStats stats;
+
+  /// 今日已学新词（review_log.is_new=1，按词去重）。
+  final int learnedTodayNew;
+
+  /// 今日答过的词数（新词 + 复习）。
+  final int reviewedToday;
+  final int wrongCount;
+
+  /// 来源构成：至少一条用户释义 / 只有词库释义 / 无释义。
+  final int userDefinitionWords;
+  final int dictDefinitionWords;
+  final int missingDefinitionWords;
+
+  final int totalReviews;
+  final int correctReviews;
+  final DateTime? lastReviewedAt;
+
+  int get newRemaining {
+    final remaining = book.dailyNewLimit - learnedTodayNew;
+    return remaining < 0 ? 0 : remaining;
+  }
+
+  double get accuracy => totalReviews == 0 ? 0 : correctReviews / totalReviews;
+
+  bool get hasTodayTask => stats.dueToday > 0 || newRemaining > 0 || wrongCount > 0;
+}
+
+class StudySummary {
+  const StudySummary({
+    required this.books,
+    required this.learnedToday,
+    required this.dueToday,
+    required this.wrongTotal,
+    required this.totalWords,
+    required this.streakDays,
+    required this.last7Days,
+    required this.activeDays,
+    required this.totalReviews,
+  });
+
+  final List<BookOverview> books;
+  final int learnedToday;
+  final int dueToday;
+  final int wrongTotal;
+  final int totalWords;
+  final int streakDays;
+  final List<DailyCount> last7Days;
+
+  /// 本月有学习记录的日期键（yyyy-MM-dd），用于打卡日历。
+  final Set<String> activeDays;
+  final int totalReviews;
+
+  bool get hasActivity => totalReviews > 0;
+  int get totalNewToday => books.fold(0, (sum, book) => sum + book.learnedTodayNew);
+  int get totalNewLimit => books.fold(0, (sum, book) => sum + book.book.dailyNewLimit);
+}
+
+abstract interface class StudyOverviewRepository {
+  Future<List<BookOverview>> bookOverviews({required DateTime now});
+  Future<BookOverview?> bookOverview(String bookId, {required DateTime now});
+  Future<StudySummary> summary({required DateTime now});
+  Future<void> setDailyNewLimit(String bookId, int limit);
+}

@@ -1,0 +1,40 @@
+内置词库第三方声明 / Third-party notice for the bundled dictionary
+====================================================================
+
+数据来源（Source）:
+  ECDICT — https://github.com/skywind3000/ECDICT
+  版本：master 分支 ecdict.csv（构建于 2026-12-16）
+
+许可（License）: MIT
+
+本地修改说明（Modifications）:
+  1. 仅保留 bnc/frq 排名靠前的 20000 个常用词条；
+  2. 字段裁剪为 word_key / word / phonetic / defs_json / license，
+     不含英文释义、例句、词形变化、音频；
+  3. 中文释义按 ECDICT 的字面 \n 拆成 JSON 数组，丢弃 [网络] 行；
+  4. word_key 做全角转半角、去零宽字符、合并空白并小写，与 App 归一化一致。
+
+生成方式：python3 tool/build_local_dict.py --input ecdict.csv \
+          --out app/assets/dict/dict_v1.db --limit 20000 --verify
+
+The MIT License (MIT)
+
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,343 @@
+import 'package:sqflite/sqflite.dart';
+
+import '../../core/clock.dart';
+import '../../core/failure.dart';
+import '../../core/ids.dart';
+import '../../core/text/word_normalizer.dart';
+import '../../domain/entities/word_definition.dart';
+import '../../domain/entities/word_item.dart';
+import '../../domain/repositories/repositories.dart';
+import '../db/app_database.dart';
+import 'word_row_mapper.dart';
+
+/// word_item / word_definition 的 SQLite 实现。
+///
+/// 约定（08 文档第 7 节）：禁止在仓储之外拼 SQL；所有查询必须带 word_book_id，
+/// 时间统一 epoch 毫秒，软删除行一律过滤。
+class SqliteWordItemRepository implements WordItemRepository {
+  SqliteWordItemRepository(
+    this._database, {
+    Clock clock = const SystemClock(),
+    IdGenerator? ids,
+  })  : _clock = clock,
+        _ids = ids ?? UuidIdGenerator();
+
+  final AppDatabase _database;
+  final Clock _clock;
+  final IdGenerator _ids;
+
+  @override
+  Future<List<WordItem>> pageByBook(
+    String bookId, {
+    int limit = 50,
+    int offset = 0,
+    String? keyword,
+    DefinitionFilter filter = DefinitionFilter.all,
+  }) async {
+    final db = await _database.database;
+    final where = StringBuffer('i.word_book_id = ? AND i.deleted_at IS NULL');
+    final args = <Object?>[bookId];
+
+    final trimmed = keyword == null ? '' : normalizeWordKey(keyword);
+    if (trimmed.isNotEmpty) {
+      where.write(r" AND i.word_key LIKE ? ESCAPE '\'");
+      args.add('${_escapeLike(trimmed)}%');
+    }
+    switch (filter) {
+      case DefinitionFilter.all:
+        break;
+      case DefinitionFilter.userImport:
+        where.write(_exists('user_import'));
+      case DefinitionFilter.localDict:
+        where.write('${_exists('local_dict')} AND NOT ${_exists('user_import')}');
+      case DefinitionFilter.ai:
+        where.write('${_exists('ai')} AND NOT ${_exists('user_import')} AND NOT ${_exists('local_dict')}');
+      case DefinitionFilter.missing:
+        where.write('NOT EXISTS (SELECT 1 FROM word_definition d '
+            'WHERE d.word_item_id = i.id AND d.deleted_at IS NULL)');
+    }
+    args..add(limit)..add(offset);
+
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item i
+         WHERE $where
+         ORDER BY i.word_key, i.created_at
+         LIMIT ? OFFSET ?''',
+      args,
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  static String _exists(String source) =>
+      "EXISTS (SELECT 1 FROM word_definition d WHERE d.word_item_id = i.id "
+      "AND d.deleted_at IS NULL AND d.source = '$source')";
+
+  @override
+  Future<WordItem?> findById(String id) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      'SELECT ${WordRowMapper.itemColumns} FROM word_item WHERE id = ? AND deleted_at IS NULL',
+      [id],
+    );
+    if (rows.isEmpty) return null;
+    final items = await _attachDefinitions(db, rows);
+    return items.first;
+  }
+
+  @override
+  Future<List<WordItem>> dueQueue(
+    String bookId, {
+    required DateTime now,
+    int limit = 100,
+  }) async {
+    final db = await _database.database;
+    // 错词优先，其余按到期时间；命中 ix_word_item_due。
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item
+         WHERE word_book_id = ? AND deleted_at IS NULL
+           AND status <> 'suspended'
+           AND next_review_at IS NOT NULL AND next_review_at <= ?
+         ORDER BY CASE WHEN last_review_correct = 0 THEN 0 ELSE 1 END,
+                  next_review_at ASC
+         LIMIT ?''',
+      [bookId, now.millisecondsSinceEpoch, limit],
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<List<WordItem>> newQueue(String bookId, {int limit = 20}) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item
+         WHERE word_book_id = ? AND deleted_at IS NULL AND status = 'new'
+         ORDER BY created_at ASC, word_key ASC
+         LIMIT ?''',
+      [bookId, limit],
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<List<WordItem>> wrongWords(String bookId, {int limit = 100}) async {
+    final db = await _database.database;
+    // 命中 ix_word_item_wrong(last_review_correct, word_book_id, wrong_at)。
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item
+         WHERE last_review_correct = 0 AND word_book_id = ? AND deleted_at IS NULL
+         ORDER BY wrong_at DESC
+         LIMIT ?''',
+      [bookId, limit],
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<void> updateDefinition({
+    required String wordItemId,
+    required String definitionId,
+    required String text,
+  }) async {
+    final normalized = normalizeDefinitionDisplay(text);
+    if (normalized.isEmpty) {
+      throw const ValidationFailure('释义不能为空。', field: 'definition');
+    }
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    try {
+      await db.transaction((txn) async {
+        final affected = await txn.rawUpdate(
+          '''UPDATE word_definition
+             SET text = ?, text_key = ?, source = 'user_import', updated_at = ?
+             WHERE id = ? AND word_item_id = ? AND deleted_at IS NULL''',
+          [normalized, normalizeDefinitionKey(normalized), now, definitionId, wordItemId],
+        );
+        if (affected == 0) {
+          throw const ValidationFailure('释义不存在或已被删除。');
+        }
+        await txn.update(
+          'word_item',
+          {'updated_at': now},
+          where: 'id = ?',
+          whereArgs: [wordItemId],
+        );
+      });
+    } on DatabaseException catch (error) {
+      if (error.isUniqueConstraintError()) {
+        throw const ValidationFailure('该释义已存在，无需重复添加。');
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> addDefinition({required String wordItemId, required String text}) async {
+    final normalized = normalizeDefinitionDisplay(text);
+    if (normalized.isEmpty) {
+      throw const ValidationFailure('释义不能为空。', field: 'definition');
+    }
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    try {
+      await db.transaction((txn) async {
+        final exists = await txn.query(
+          'word_item',
+          columns: ['id'],
+          where: 'id = ? AND deleted_at IS NULL',
+          whereArgs: [wordItemId],
+          limit: 1,
+        );
+        if (exists.isEmpty) {
+          throw const ValidationFailure('单词不存在或已删除。');
+        }
+        await txn.insert('word_definition', {
+          'id': _ids.next(),
+          'word_item_id': wordItemId,
+          'text': normalized,
+          'source': 'user_import',
+          'position': 0,
+          'text_key': normalizeDefinitionKey(normalized),
+          'created_at': now,
+          'updated_at': now,
+          'deleted_at': null,
+        });
+        await txn.update(
+          'word_item',
+          {'updated_at': now},
+          where: 'id = ?',
+          whereArgs: [wordItemId],
+        );
+      });
+    } on DatabaseException catch (error) {
+      if (error.isUniqueConstraintError()) {
+        throw const ValidationFailure('该释义已存在，无需重复添加。');
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> deleteDefinition(String definitionId) async {
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'word_definition',
+        columns: ['word_item_id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [definitionId],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      await txn.update(
+        'word_definition',
+        {'deleted_at': now, 'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [definitionId],
+      );
+      await txn.update(
+        'word_item',
+        {'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [rows.first['word_item_id']],
+      );
+    });
+  }
+
+  @override
+  Future<void> updateAfterReview(
+    String wordItemId,
+    SchedulingState state, {
+    required bool correct,
+    required DateTime reviewedAt,
+  }) async {
+    final db = await _database.database;
+    await db.update(
+      'word_item',
+      SqliteWordItemRepository.reviewUpdateValues(
+        state,
+        correct: correct,
+        reviewedAt: reviewedAt,
+      ),
+      where: 'id = ?',
+      whereArgs: [wordItemId],
+    );
+  }
+
+  /// 与 [ReviewRepository.logReview] 共用，保证「一次答题一个事务」时字段一致。
+  static Map<String, Object?> reviewUpdateValues(
+    SchedulingState state, {
+    required bool correct,
+    required DateTime reviewedAt,
+  }) {
+    return {
+      'status': state.status.dbValue,
+      'ease_factor': state.easeFactor,
+      'interval_days': state.intervalDays,
+      'repetitions': state.repetitions,
+      'lapses': state.lapses,
+      'next_review_at': WordRowMapper.millis(state.nextReviewAt),
+      'last_review_at': WordRowMapper.millis(state.lastReviewAt ?? reviewedAt),
+      'last_review_correct': correct ? 1 : 0,
+      'wrong_at': correct ? null : reviewedAt.millisecondsSinceEpoch,
+      'updated_at': reviewedAt.millisecondsSinceEpoch,
+    };
+  }
+
+  @override
+  Future<void> softDelete(String wordItemId) async {
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      await txn.update(
+        'word_definition',
+        {'deleted_at': now, 'updated_at': now},
+        where: 'word_item_id = ? AND deleted_at IS NULL',
+        whereArgs: [wordItemId],
+      );
+      await txn.update(
+        'word_item',
+        {'deleted_at': now, 'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [wordItemId],
+      );
+    });
+  }
+
+  /// 一次性带出整页释义，避免 N+1（08 文档 findById 约定）。
+  Future<List<WordItem>> _attachDefinitions(
+    DatabaseExecutor db,
+    List<Map<String, Object?>> rows,
+  ) async {
+    if (rows.isEmpty) return const [];
+    final ids = rows.map((row) => row['id'] as String).toList(growable: false);
+    final byItem = <String, List<WordDefinition>>{};
+
+    const chunkSize = 400;
+    for (var start = 0; start < ids.length; start += chunkSize) {
+      final end = (start + chunkSize < ids.length) ? start + chunkSize : ids.length;
+      final chunk = ids.sublist(start, end);
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final definitions = await db.rawQuery(
+        '''SELECT ${WordRowMapper.definitionColumns} FROM word_definition
+           WHERE word_item_id IN ($placeholders) AND deleted_at IS NULL''',
+        chunk,
+      );
+      for (final row in definitions) {
+        byItem
+            .putIfAbsent(row['word_item_id'] as String, () => [])
+            .add(WordRowMapper.definitionFromRow(row));
+      }
+    }
+
+    return rows
+        .map((row) => WordRowMapper.itemFromRow(
+              row,
+              definitions: byItem[row['id']] ?? const [],
+            ))
+        .toList(growable: false);
+  }
+
+  static String _escapeLike(String input) =>
+      input.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
+}

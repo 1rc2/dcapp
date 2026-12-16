@@ -1,0 +1,243 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:wordbook/core/failure.dart';
+import 'package:wordbook/data/db/app_database.dart';
+import 'package:wordbook/data/db/migration_runner.dart';
+import 'package:wordbook/data/db/migrations/migrations.g.dart';
+
+void main() {
+  sqfliteFfiInit();
+
+  late Directory dir;
+  String dbPath(String name) => p.join(dir.path, name);
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('wordbook_db_');
+  });
+
+  tearDown(() async {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  });
+
+  test('全新安装：直接执行 v4 基线，10 张表、无历史遗留列', () async {
+    final path = dbPath('fresh.db');
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+
+    expect(await db.getVersion(), 4);
+    expect(schemaVersion, 4);
+    expect(baselineSchemaVersion, 4);
+
+    final tables = (await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    ))
+        .map((row) => row['name'])
+        .toSet();
+    expect(
+      tables,
+      {
+        'ai_provider_config',
+        'ai_task',
+        'ai_test_item',
+        'ai_test_record',
+        'app_setting',
+        'import_session',
+        'review_log',
+        'word_book',
+        'word_definition',
+        'word_item',
+      },
+    );
+    expect(tables, isNot(contains('ai_config')));
+
+    final itemColumns =
+        (await db.rawQuery('PRAGMA table_info(word_item)')).map((r) => r['name']).toSet();
+    expect(itemColumns, containsAll(['ease_factor', 'last_review_correct', 'wrong_at', 'word_key']));
+    expect(itemColumns, isNot(contains('legacy_memory_level')));
+    expect(itemColumns, isNot(contains('definition')));
+
+    final providerColumns =
+        (await db.rawQuery('PRAGMA table_info(ai_provider_config)')).map((r) => r['name']).toSet();
+    expect(providerColumns, contains('key_ref'));
+    expect(providerColumns, isNot(contains('api_key')));
+
+    // 不再使用版本戳文件，版本以 PRAGMA user_version 为准
+    expect(await File('$path.schema').exists(), isFalse);
+    expect(await Directory(p.join(dir.path, 'backups')).exists(), isFalse);
+
+    await appDb.verifyIntegrity();
+    await appDb.close();
+  });
+
+  test('同一版本重复打开：数据保留、不产生备份', () async {
+    final path = dbPath('reopen.db');
+    final first = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await first.database;
+    await db.insert('word_book', {
+      'id': 'book_a',
+      'name': '四级核心',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await first.close();
+
+    final second = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final reopened = await second.database;
+    expect(await reopened.getVersion(), 4);
+    expect(
+      Sqflite.firstIntValue(
+        await reopened.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'book_a'"),
+      ),
+      1,
+    );
+    expect(await Directory(p.join(dir.path, 'backups')).exists(), isFalse);
+    await second.close();
+  });
+
+  test('空文件按新装处理：建出 v4 基线', () async {
+    final path = dbPath('empty.db');
+    await File(path).writeAsBytes(const []);
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    expect(await db.getVersion(), 4);
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='word_item'"),
+      ),
+      1,
+    );
+    await appDb.close();
+  });
+
+  test('备份与恢复：覆盖当前库，回到备份时刻', () async {
+    final path = dbPath('restore.db');
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    await db.insert('word_book', {
+      'id': 'keep_me',
+      'name': '要保留的词书',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await appDb.close();
+
+    final backup = await appDb.backupDatabase();
+    expect(backup, isNotNull);
+    expect(await backup!.exists(), isTrue);
+    expect(await appDb.listBackups(), isNotEmpty);
+
+    // 备份之后又写入的数据，恢复后应消失
+    final changed = await databaseFactoryFfi.openDatabase(path);
+    await changed.insert('word_book', {
+      'id': 'lost',
+      'name': '备份之后新增',
+      'daily_new_limit': 20,
+      'created_at': 2,
+      'updated_at': 2,
+    });
+    await changed.close();
+
+    await appDb.restoreBackup(backup);
+    final restored = await appDb.database;
+    expect(await restored.getVersion(), 4);
+    expect(
+      Sqflite.firstIntValue(
+        await restored.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'keep_me'"),
+      ),
+      1,
+    );
+    expect(
+      Sqflite.firstIntValue(await restored.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'lost'")),
+      0,
+    );
+    await appDb.verifyIntegrity();
+    await appDb.close();
+  });
+
+  test('备份只保留最近两组', () async {
+    final path = dbPath('prune.db');
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    await appDb.database;
+    await appDb.close();
+
+    for (var i = 0; i < 3; i++) {
+      await appDb.backupDatabase();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect((await appDb.listBackups()).length, 2);
+  });
+
+  test('开发期旧库（v3）：提示卸载重装，不迁移、不备份、不改原库', () async {
+    final path = dbPath('legacy.db');
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    await raw.execute('PRAGMA user_version = 3');
+    await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
+    await raw.insert('marker', {'id': 7});
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    await expectLater(
+      appDb.database,
+      throwsA(isA<DatabaseFailure>()
+          .having((e) => e.message, 'message', contains('卸载重装'))
+          .having((e) => e.message, 'message', contains('v3'))),
+    );
+
+    final after = await databaseFactoryFfi.openDatabase(path);
+    expect(await after.getVersion(), 3);
+    expect(Sqflite.firstIntValue(await after.rawQuery('SELECT COUNT(*) FROM marker')), 1);
+    expect(
+      Sqflite.firstIntValue(
+        await after.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE name='word_item'"),
+      ),
+      0,
+    );
+    await after.close();
+
+    expect(await Directory(p.join(dir.path, 'backups')).exists(), isFalse);
+  });
+
+  test('未打版本戳的非空库（user_version=0）同样按旧库拒绝', () async {
+    final path = dbPath('v0.db');
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    await expectLater(
+      appDb.database,
+      throwsA(isA<DatabaseFailure>()
+          .having((e) => e.message, 'message', contains('v0'))
+          .having((e) => e.message, 'message', contains('卸载重装'))),
+    );
+  });
+
+  test('更高版本库：提示升级 App，不做降级处理', () async {
+    final path = dbPath('newer.db');
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    await raw.execute('PRAGMA user_version = 5');
+    await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    await expectLater(
+      appDb.database,
+      throwsA(isA<DatabaseFailure>()
+          .having((e) => e.message, 'message', contains('升级 App'))
+          .having((e) => e.message, 'message', contains('v5'))),
+    );
+  });
+
+  test('完整性检查可主动调用', () async {
+    final appDb = AppDatabase(path: dbPath('check.db'), factory: databaseFactoryFfi);
+    await appDb.database;
+    await expectLater(appDb.verifyIntegrity(), completes);
+    await appDb.close();
+  });
+}

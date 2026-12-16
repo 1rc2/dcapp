@@ -1,0 +1,126 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../../core/clock.dart';
+import '../../core/ids.dart';
+import '../../data/db/app_database.dart';
+import '../../data/dict/local_dictionary_repository.dart';
+import '../../data/export/file_word_export_service.dart';
+import '../../data/import/import_commit_service.dart';
+import '../../data/import/import_pipeline.dart';
+import '../../data/repositories/book_word_index.dart';
+import '../../data/repositories/review_commit_service.dart';
+import '../../data/repositories/review_repository_sqlite.dart';
+import '../../data/repositories/settings_repository_sqlite.dart';
+import '../../data/repositories/study_overview_repository_sqlite.dart';
+import '../../data/repositories/word_book_repository_sqlite.dart';
+import '../../data/repositories/word_item_repository_sqlite.dart';
+import '../../domain/import/import_ports.dart';
+import '../../domain/repositories/export_port.dart';
+import '../../domain/repositories/repositories.dart';
+import '../../domain/repositories/study_overview.dart';
+import '../../domain/study/review_committer.dart';
+import '../../platform/secure/key_store.dart';
+import '../../platform/tts/speech_service.dart';
+
+/// 依赖装配集中在一处：feature 只拿接口，不 import 实现。
+final clockProvider = Provider<Clock>((ref) => const SystemClock());
+
+final idGeneratorProvider = Provider<IdGenerator>((ref) => UuidIdGenerator());
+
+final appDatabaseProvider = Provider<AppDatabase>((ref) {
+  final database = AppDatabase();
+  ref.onDispose(database.close);
+  return database;
+});
+
+final keyStoreProvider = Provider<SecureKeyStore>((ref) => const FlutterSecureKeyStore());
+
+final speechServiceProvider = Provider<SpeechService>((ref) {
+  final service = FlutterSpeechService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+// ---------- 数据层仓储 / 服务 ----------
+
+final wordBookRepositoryProvider = Provider<WordBookRepository>((ref) {
+  return SqliteWordBookRepository(
+    database: ref.watch(appDatabaseProvider),
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final wordItemRepositoryProvider = Provider<WordItemRepository>((ref) {
+  return SqliteWordItemRepository(
+    ref.watch(appDatabaseProvider),
+    clock: ref.watch(clockProvider),
+    ids: ref.watch(idGeneratorProvider),
+  );
+});
+
+final studyOverviewRepositoryProvider = Provider<StudyOverviewRepository>((ref) {
+  return SqliteStudyOverviewRepository(
+    database: ref.watch(appDatabaseProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final exportPortProvider = Provider<WordExportPort>((ref) {
+  return FileWordExportService(
+    database: ref.watch(appDatabaseProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final reviewRepositoryProvider = Provider<ReviewRepository>((ref) {
+  return SqliteReviewRepository(
+    database: ref.watch(appDatabaseProvider),
+    ids: ref.watch(idGeneratorProvider),
+  );
+});
+
+final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
+  return SqliteSettingsRepository(
+    database: ref.watch(appDatabaseProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final bookWordIndexProvider = Provider<BookWordIndexPort>((ref) {
+  return SqliteBookWordIndex(ref.watch(appDatabaseProvider));
+});
+
+final importCommitServiceProvider = Provider<ImportCommitService>((ref) {
+  return ImportCommitService(
+    database: ref.watch(appDatabaseProvider),
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final reviewCommitServiceProvider = Provider<ReviewCommitter>((ref) {
+  return ReviewCommitService(
+    database: ref.watch(appDatabaseProvider),
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+/// 内置词库首次使用时从 asset 安装到应用支持目录（独立只读库）。
+final dictionaryRepositoryProvider = FutureProvider<LocalDictionaryRepository>((ref) async {
+  final support = await getApplicationSupportDirectory();
+  final repository = LocalDictionaryRepository(directoryPath: support.path);
+  ref.onDispose(repository.close);
+  return repository;
+});
+
+/// 导入管线：三路入口共用，依赖词库与书内查重。
+final importPipelineProvider = FutureProvider<ImportPipeline>((ref) async {
+  final dictionary = await ref.watch(dictionaryRepositoryProvider.future);
+  return ImportPipeline(
+    dictionary: dictionary,
+    bookIndex: ref.watch(bookWordIndexProvider),
+  );
+});

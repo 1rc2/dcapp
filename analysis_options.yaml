@@ -1,0 +1,16 @@
+analyzer:
+  exclude:
+    - build/**
+
+include: package:flutter_lints/flutter.yaml
+
+# 分层约束由 test/architecture/layering_test.dart 强制检查，这里只保留通用规则。
+linter:
+  rules:
+    prefer_final_locals: true
+    avoid_print: true
+    unawaited_futures: true
+    always_declare_return_types: true
+    # 仓储构造函数对外保留 database / ids 这样的可读参数名，
+    # 内部字段才是 _database / _ids；强制改成私有具名参数会污染公开 API。
+    prefer_initializing_formals: false
