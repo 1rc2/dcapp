@@ -3,44 +3,97 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/di/feature_providers.dart';
 import '../../core/failure.dart';
+import '../../core/startup_trace.dart';
 import '../common/app_theme.dart';
 
-/// 启动门：数据库不可用时展示阻断页，而不是白屏或崩溃。
-class AppBootstrap extends ConsumerWidget {
+/// 启动门：数据库打不开时展示阻断页，而不是白屏或崩溃。
+///
+/// 首帧只等「打开 + 版本校验」；全库完整性扫描不属于首屏必需工作，
+/// 放在首屏渲染完成后再跑，失败时切换到阻断页。
+class AppBootstrap extends ConsumerStatefulWidget {
   const AppBootstrap({super.key, required this.routerConfig});
 
   final RouterConfig<Object> routerConfig;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppBootstrap> createState() => _AppBootstrapState();
+}
+
+class _AppBootstrapState extends ConsumerState<AppBootstrap> {
+  Object? _integrityError;
+  bool _scheduled = false;
+
+  void _scheduleIntegrityCheck() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      StartupTrace.mark('firstContentFrame');
+      // 给首屏让出主线程与 SQLite 连接，避免自检和首屏聚合查询抢锁。
+      Future<void>.delayed(const Duration(milliseconds: 800), () async {
+        try {
+          await ref.read(integrityCheckProvider.future);
+        } on Object catch (error) {
+          if (!mounted) return;
+          setState(() => _integrityError = error);
+        }
+      });
+    });
+  }
+
+  void _retryIntegrity() {
+    setState(() {
+      _integrityError = null;
+      _scheduled = false;
+    });
+    ref.invalidate(integrityCheckProvider);
+    _scheduleIntegrityCheck();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final integrityError = _integrityError;
+    if (integrityError != null) {
+      return MaterialApp(
+        title: '自制背单词',
+        theme: AppTheme.light(),
+        home: DatabaseErrorPage(
+          error: integrityError,
+          onRetry: _retryIntegrity,
+        ),
+      );
+    }
     final bootstrap = ref.watch(bootstrapProvider);
     return bootstrap.when(
       loading: () => MaterialApp(
         title: '自制背单词',
         theme: AppTheme.light(),
-        home: const Scaffold(
-          body: Center(child: CircularProgressIndicator()),
-        ),
+        home: const Scaffold(body: Center(child: CircularProgressIndicator())),
       ),
       error: (error, stack) => MaterialApp(
         title: '自制背单词',
         theme: AppTheme.light(),
         home: DatabaseErrorPage(error: error),
       ),
-      data: (_) => MaterialApp.router(
-        title: '自制背单词',
-        theme: AppTheme.light(),
-        routerConfig: routerConfig,
-      ),
+      data: (_) {
+        _scheduleIntegrityCheck();
+        return MaterialApp.router(
+          title: '自制背单词',
+          theme: AppTheme.light(),
+          routerConfig: widget.routerConfig,
+        );
+      },
     );
   }
 }
 
 /// 数据库阻断页：旧开发库提示卸载重装；其他错误给重试与详情。
 class DatabaseErrorPage extends ConsumerWidget {
-  const DatabaseErrorPage({super.key, required this.error});
+  const DatabaseErrorPage({super.key, required this.error, this.onRetry});
 
   final Object error;
+
+  /// 自定义重试动作；为空时重新执行启动自检。
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -65,7 +118,11 @@ class DatabaseErrorPage extends ConsumerWidget {
                 Text(
                   message,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 14, height: 1.6, color: scheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.6,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
                 if (failure is DatabaseFailure) ...[
                   const SizedBox(height: 16),
@@ -84,7 +141,7 @@ class DatabaseErrorPage extends ConsumerWidget {
                 ],
                 const SizedBox(height: 20),
                 FilledButton(
-                  onPressed: () => ref.invalidate(bootstrapProvider),
+                  onPressed: onRetry ?? () => ref.invalidate(bootstrapProvider),
                   child: const Text('重试'),
                 ),
                 const SizedBox(height: 8),
@@ -93,7 +150,10 @@ class DatabaseErrorPage extends ConsumerWidget {
                   children: [
                     Text(
                       '$error',
-                      style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
