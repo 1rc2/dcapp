@@ -18,7 +18,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          booksOverviewProvider.overrideWith((ref) async => const <BookOverview>[]),
+          booksOverviewProvider.overrideWith(
+            (ref) async => const <BookOverview>[],
+          ),
         ],
         child: MaterialApp(theme: AppTheme.light(), home: const BooksPage()),
       ),
@@ -60,9 +62,14 @@ void main() {
       ProviderScope(
         overrides: [
           officialBookCardsProvider.overrideWith((ref) async => cards),
-          booksOverviewProvider.overrideWith((ref) async => const <BookOverview>[]),
+          booksOverviewProvider.overrideWith(
+            (ref) async => const <BookOverview>[],
+          ),
         ],
-        child: MaterialApp(theme: AppTheme.light(), home: const BookLibraryPage()),
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const BookLibraryPage(),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -86,7 +93,12 @@ void main() {
         createdAt: DateTime(2026, 1, 1),
         updatedAt: DateTime(2026, 1, 1),
       ),
-      stats: const BookStats(total: 100, learned: 40, dueToday: 6, mastered: 20),
+      stats: const BookStats(
+        total: 100,
+        learned: 40,
+        dueToday: 6,
+        mastered: 20,
+      ),
       learnedTodayNew: 9,
       reviewedToday: 12,
       wrongCount: 7,
@@ -124,8 +136,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('今日已学词'), findsOneWidget);
-    expect(find.text('12'), findsWidgets);
+    expect(find.text('今日新词'), findsOneWidget);
+    expect(find.text('9/20'), findsOneWidget);
+    expect(find.textContaining('今日已学 12 词'), findsOneWidget);
     expect(find.text('连续打卡'), findsOneWidget);
     expect(find.text('3 天'), findsOneWidget);
     expect(find.text('近 7 天'), findsOneWidget);

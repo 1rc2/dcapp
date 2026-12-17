@@ -8,15 +8,24 @@ library;
 const int defaultStudyDayStartHour = 4;
 
 /// 返回 [moment] 所属学习日的起点（本地时间）。
-DateTime studyDayStart(DateTime moment, {int dayStartHour = defaultStudyDayStartHour}) {
+DateTime studyDayStart(
+  DateTime moment, {
+  int dayStartHour = defaultStudyDayStartHour,
+}) {
   final local = moment.toLocal();
   final todayStart = DateTime(local.year, local.month, local.day, dayStartHour);
-  return local.isBefore(todayStart) ? todayStart.subtract(const Duration(days: 1)) : todayStart;
+  if (!local.isBefore(todayStart)) return todayStart;
+  // 用「日历减一天」而不是减 24 小时：跨夏令时切换时 24 小时不等于一天，
+  // 减 24h 会把日界线算错一小时。
+  return DateTime(local.year, local.month, local.day - 1, dayStartHour);
 }
 
 /// 返回 [moment] 所属学习日的键：`yyyy-MM-dd`。
 /// 落库到 `review_log.reviewed_day`，统计与打卡都按这个键聚合。
-String studyDayKey(DateTime moment, {int dayStartHour = defaultStudyDayStartHour}) {
+String studyDayKey(
+  DateTime moment, {
+  int dayStartHour = defaultStudyDayStartHour,
+}) {
   final start = studyDayStart(moment, dayStartHour: dayStartHour);
   return formatStudyDay(start);
 }
@@ -38,6 +47,8 @@ DateTime? parseStudyDay(String value) {
   if (year == null || month == null || day == null) return null;
   final parsed = DateTime(year, month, day);
   // 防止 2026-02-31 这类非法日期被 DateTime 自动进位
-  if (parsed.year != year || parsed.month != month || parsed.day != day) return null;
+  if (parsed.year != year || parsed.month != month || parsed.day != day) {
+    return null;
+  }
   return parsed;
 }

@@ -10,6 +10,7 @@ import '../../core/settings_keys.dart';
 import '../../core/study_day.dart';
 import '../../domain/entities/word_book.dart';
 import '../../domain/repositories/study_overview.dart';
+import '../../platform/files/export_saver.dart';
 import '../common/status_views.dart';
 import 'create_book_dialog.dart';
 
@@ -80,7 +81,10 @@ class _BooksBody extends ConsumerWidget {
           children: [
             const Padding(
               padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text('导入到哪本词书？', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              child: Text(
+                '导入到哪本词书？',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
             ),
             for (final overview in books)
               ListTile(
@@ -100,7 +104,9 @@ class _BooksBody extends ConsumerWidget {
   Future<void> _createBook(BuildContext context, WidgetRef ref) async {
     final book = await showDialog<WordBook>(
       context: context,
-      builder: (_) => CreateBookDialog(existingNames: [for (final overview in books) overview.book.name]),
+      builder: (_) => CreateBookDialog(
+        existingNames: [for (final overview in books) overview.book.name],
+      ),
     );
     if (book == null || !context.mounted) return;
     ref.invalidate(booksOverviewProvider);
@@ -114,7 +120,8 @@ class _BooksBody extends ConsumerWidget {
       return EmptyState(
         icon: Icons.menu_book_outlined,
         title: '还没有词书',
-        message: '把你自己整理的单词表导进来，粘贴、TXT、Excel 都行。'
+        message:
+            '把你自己整理的单词表导进来，粘贴、TXT、Excel 都行。'
             '也可以先从词书库里挑一本现成的。不需要联网，也不需要 AI。',
         primaryLabel: '导入词书',
         onPrimary: () => _importFlow(context, ref),
@@ -126,8 +133,14 @@ class _BooksBody extends ConsumerWidget {
     }
 
     final newToday = books.fold<int>(0, (sum, book) => sum + book.newRemaining);
-    final dueToday = books.fold<int>(0, (sum, book) => sum + book.stats.dueToday);
-    final totalWords = books.fold<int>(0, (sum, book) => sum + book.stats.total);
+    final dueToday = books.fold<int>(
+      0,
+      (sum, book) => sum + book.stats.dueToday,
+    );
+    final totalWords = books.fold<int>(
+      0,
+      (sum, book) => sum + book.stats.total,
+    );
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -139,7 +152,8 @@ class _BooksBody extends ConsumerWidget {
         children: [
           if (newToday > 80)
             NoticeBar(
-              message: '今天 ${books.length} 本书合计 $newToday 个新词，预计要 45 分钟以上。可以去计划页调低。',
+              message:
+                  '今天 ${books.length} 本书合计 $newToday 个新词，预计要 45 分钟以上。可以去计划页调低。',
               actionLabel: '去调整',
               onAction: () => context.go('/plan'),
             ),
@@ -148,19 +162,24 @@ class _BooksBody extends ConsumerWidget {
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.55),
+              color: Theme.of(
+                context,
+              ).colorScheme.primaryContainer.withValues(alpha: 0.55),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
               children: [
-                Icon(Icons.today_outlined, color: Theme.of(context).colorScheme.primary),
+                Icon(
+                  Icons.today_outlined,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     dueToday == 0 && newToday == 0
                         ? '今天的任务已完成，可以自由加练。'
                         : '今天 ${books.where((book) => book.hasTodayTask).length} 本书待完成 · '
-                            '复习 $dueToday · 新词 $newToday',
+                              '复习 $dueToday · 新词 $newToday',
                     style: const TextStyle(fontSize: 13),
                   ),
                 ),
@@ -171,7 +190,9 @@ class _BooksBody extends ConsumerWidget {
             onPressed: () => _importFlow(context, ref),
             icon: const Icon(Icons.add),
             label: const Text('导入词书'),
-            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(50),
+            ),
           ),
           const SizedBox(height: 16),
           for (final overview in books) ...[
@@ -215,7 +236,9 @@ class _BackupReminder extends ConsumerWidget {
       actionLabel: '去导出',
       onAction: () => context.push('/settings'),
       onDismiss: () async {
-        await ref.read(settingsRepositoryProvider).write(SettingKeys.backupReminderDismissedOn, today);
+        await ref
+            .read(settingsRepositoryProvider)
+            .write(SettingKeys.backupReminderDismissedOn, today);
         ref.invalidate(appSettingsProvider);
       },
     );
@@ -251,32 +274,47 @@ class _BookCard extends ConsumerWidget {
                       book.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (book.isOfficial)
                     Container(
                       margin: const EdgeInsets.only(left: 6),
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: scheme.secondaryContainer,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         '官方 · 只读',
-                        style: TextStyle(fontSize: 10, color: scheme.onSecondaryContainer),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: scheme.onSecondaryContainer,
+                        ),
                       ),
                     ),
                   PopupMenuButton<String>(
                     onSelected: (value) => _onMenu(context, ref, value),
                     itemBuilder: (_) => book.isOfficial
                         ? const [
-                            PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                            PopupMenuItem(
+                              value: 'export',
+                              child: Text('导出 TXT'),
+                            ),
                             PopupMenuItem(value: 'remove', child: Text('移出计划')),
                           ]
                         : const [
                             PopupMenuItem(value: 'rename', child: Text('重命名')),
-                            PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                            PopupMenuItem(
+                              value: 'export',
+                              child: Text('导出 TXT'),
+                            ),
                             PopupMenuItem(value: 'delete', child: Text('删除词书')),
                           ],
                   ),
@@ -299,13 +337,19 @@ class _BookCard extends ConsumerWidget {
                     child: Text(
                       '我导入 ${overview.userDefinitionWords} · 词库 ${overview.dictDefinitionWords}'
                       '${overview.missingDefinitionWords > 0 ? ' · 缺失 ${overview.missingDefinitionWords}' : ''}',
-                      style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                   if (overview.lastReviewedAt != null)
                     Text(
                       '上次学习：${_relativeDay(ref.watch(clockProvider).now(), overview.lastReviewedAt!)}',
-                      style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                 ],
               ),
@@ -324,7 +368,11 @@ class _BookCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _onMenu(BuildContext context, WidgetRef ref, String value) async {
+  Future<void> _onMenu(
+    BuildContext context,
+    WidgetRef ref,
+    String value,
+  ) async {
     switch (value) {
       case 'rename':
         final controller = TextEditingController(text: overview.book.name);
@@ -339,7 +387,10 @@ class _BookCard extends ConsumerWidget {
               decoration: const InputDecoration(labelText: '词书名称'),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
               FilledButton(
                 onPressed: () => Navigator.pop(context, controller.text.trim()),
                 child: const Text('保存'),
@@ -349,7 +400,9 @@ class _BookCard extends ConsumerWidget {
         );
         if (name == null || name.isEmpty) return;
         try {
-          await ref.read(wordBookRepositoryProvider).rename(overview.book.id, name);
+          await ref
+              .read(wordBookRepositoryProvider)
+              .rename(overview.book.id, name);
           ref.invalidate(booksOverviewProvider);
         } on Object catch (error) {
           if (context.mounted) showToast(context, '重命名失败：$error');
@@ -363,18 +416,28 @@ class _BookCard extends ConsumerWidget {
             title: Text('移出《${overview.book.name}》？'),
             content: const Text('移出后今日任务里不再出现这本词书，学习进度会保留，重新添加可继续。'),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('移出')),
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('移出'),
+              ),
             ],
           ),
         );
         if (confirmed != true) return;
-        final repository = await ref.read(officialBookRepositoryProvider.future);
+        final repository = await ref.read(
+          officialBookRepositoryProvider.future,
+        );
         await repository.removeFromPlan(overview.book.id);
         ref.invalidate(booksOverviewProvider);
         ref.invalidate(officialBookCardsProvider);
         ref.invalidate(studySummaryProvider);
-        if (context.mounted) showToast(context, '已移出《${overview.book.name}》，进度已保留');
+        if (context.mounted) {
+          showToast(context, '已移出《${overview.book.name}》，进度已保留');
+        }
       case 'delete':
         final confirmed = await showDialog<bool>(
           context: context,
@@ -384,8 +447,14 @@ class _BookCard extends ConsumerWidget {
               '这本词书的 ${overview.stats.total} 个单词、学习进度和统计会一起删除，无法恢复。建议先导出备份。',
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('直接删除')),
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('直接删除'),
+              ),
             ],
           ),
         );
@@ -399,13 +468,29 @@ class _BookCard extends ConsumerWidget {
 
   Future<void> _export(WidgetRef ref, BuildContext context) async {
     try {
-      final outcome = await ref.read(exportPortProvider).exportTxt(bookId: overview.book.id);
+      final outcome = await ref
+          .read(exportPortProvider)
+          .exportTxt(bookId: overview.book.id);
+      final saved = await saveExportFile(
+        sourcePath: outcome.path,
+        fileName: outcome.fileName,
+      );
+      if (!saved) {
+        if (context.mounted) showToast(context, '已取消保存。');
+        return;
+      }
       final settings = ref.read(settingsRepositoryProvider);
-      await settings.write(SettingKeys.lastExportAt, DateTime.now().toIso8601String());
-      await settings.write(SettingKeys.wordsAtLastExport, '${outcome.wordCount}');
+      await settings.write(
+        SettingKeys.lastExportAt,
+        DateTime.now().toIso8601String(),
+      );
+      await settings.write(
+        SettingKeys.wordsAtLastExport,
+        '${outcome.wordCount}',
+      );
       ref.invalidate(appSettingsProvider);
       if (context.mounted) {
-        showToast(context, '已导出 ${outcome.wordCount} 词到「${outcome.fileName}」');
+        showToast(context, '已保存 ${outcome.wordCount} 词到「${outcome.fileName}」');
       }
     } on Object catch (error) {
       if (context.mounted) showToast(context, '导出失败：$error');
@@ -413,9 +498,11 @@ class _BookCard extends ConsumerWidget {
   }
 
   static String _relativeDay(DateTime now, DateTime at) {
-    final days = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(at.year, at.month, at.day))
-        .inDays;
+    final days = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).difference(DateTime(at.year, at.month, at.day)).inDays;
     if (days <= 0) return '今天';
     if (days == 1) return '昨天';
     return '$days 天前';

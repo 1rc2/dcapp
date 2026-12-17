@@ -2,9 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/ai/ai_config_page.dart';
 import '../features/books/book_detail_page.dart';
-import '../features/books/books_page.dart';
-import '../features/import/file_import_page.dart';
+import '../features/books/books_page.dart';import '../features/import/file_import_page.dart';
 import '../features/import/import_flow_args.dart';
 import '../features/import/import_entry_page.dart';
 import '../features/import/import_preview_page.dart';
@@ -16,7 +16,9 @@ import '../features/quiz/quiz_models.dart';
 import '../features/quiz/quiz_page.dart';
 import '../features/quiz/quiz_summary_page.dart';
 import '../features/search/search_page.dart';
+import '../features/settings/reminder_settings_page.dart';
 import '../features/settings/settings_page.dart';
+import '../features/settings/update_page.dart';
 import '../features/stats/stats_page.dart';
 import '../domain/repositories/repositories.dart';
 
@@ -45,6 +47,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
+      GoRoute(path: '/settings/ai', builder: (context, state) => const AiConfigPage()),
+      GoRoute(
+        path: '/settings/reminder',
+        builder: (context, state) => const ReminderSettingsPage(),
+      ),
+      GoRoute(path: '/settings/update', builder: (context, state) => const UpdatePage()),
       GoRoute(path: '/library', builder: (context, state) => const BookLibraryPage()),
       GoRoute(
         path: '/search',

@@ -31,9 +31,9 @@ class _Dict implements LocalDictionaryPort {
 
   @override
   Future<Map<String, String>> lookup(List<String> wordKeys) async => {
-        for (final key in wordKeys)
-          if (entries.containsKey(key)) key: entries[key]!,
-      };
+    for (final key in wordKeys)
+      if (entries.containsKey(key)) key: entries[key]!,
+  };
 }
 
 class _NoBookIndex implements BookWordIndexPort {
@@ -41,8 +41,7 @@ class _NoBookIndex implements BookWordIndexPort {
   Future<Set<String>> existingWordKeys({
     required String wordBookId,
     required Iterable<String> wordKeys,
-  }) async =>
-      const {};
+  }) async => const {};
 }
 
 void main() {
@@ -59,11 +58,23 @@ void main() {
     fixture = await TestDatabase.create();
     clock = FixedClock(DateTime(2026, 12, 16, 10));
     ids = SequentialIdGenerator('id');
-    books = SqliteWordBookRepository(database: fixture.database, ids: ids, clock: clock);
+    books = SqliteWordBookRepository(
+      database: fixture.database,
+      ids: ids,
+      clock: clock,
+    );
     items = SqliteWordItemRepository(fixture.database, clock: clock);
     reviews = SqliteReviewRepository(database: fixture.database, ids: ids);
-    commitService = ImportCommitService(database: fixture.database, ids: ids, clock: clock);
-    answerService = ReviewCommitService(database: fixture.database, ids: ids, clock: clock);
+    commitService = ImportCommitService(
+      database: fixture.database,
+      ids: ids,
+      clock: clock,
+    );
+    answerService = ReviewCommitService(
+      database: fixture.database,
+      ids: ids,
+      clock: clock,
+    );
   });
 
   tearDown(() async {
@@ -104,12 +115,12 @@ void main() {
     await books.softDelete(book.id);
     expect(await books.listBooks(), isEmpty);
     expect(await books.findById(book.id), isNull);
-    expect((await books.listBooks(includeDeleted: true)).single.isDeleted, isTrue);
-
     expect(
-      () => books.create(name: '   '),
-      throwsA(isA<ValidationFailure>()),
+      (await books.listBooks(includeDeleted: true)).single.isDeleted,
+      isTrue,
     );
+
+    expect(() => books.create(name: '   '), throwsA(isA<ValidationFailure>()));
   });
 
   test('导入提交：单事务写入、条数反查、可撤销', () async {
@@ -117,13 +128,20 @@ void main() {
     final preview = await previewOf('abandon|v. 放弃\nability\nabsorb|v. 吸收\n');
     expect(preview.rows.length, 3);
 
-    final result = await commitService.commit(wordBookId: book.id, preview: preview);
+    final result = await commitService.commit(
+      wordBookId: book.id,
+      preview: preview,
+    );
     expect(result.insertedItems, 3);
     expect(result.insertedDefinitions, 3); // ability 由本地词库补全，来源是 local_dict
     expect(result.skippedRows, 0);
 
     final db = await fixture.database.database;
-    final session = await db.query('import_session', where: 'id = ?', whereArgs: [result.sessionId]);
+    final session = await db.query(
+      'import_session',
+      where: 'id = ?',
+      whereArgs: [result.sessionId],
+    );
     expect(session.single['status'], 'committed');
     expect(session.single['inserted_rows'], 3);
     expect(session.single['total_rows'], 3);
@@ -146,7 +164,9 @@ void main() {
       throwsA(isA<ValidationFailure>()),
     );
     final db = await fixture.database.database;
-    final sessions = await db.rawQuery('SELECT COUNT(*) AS c FROM import_session');
+    final sessions = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM import_session',
+    );
     expect(Sqflite.firstIntValue(sessions), 0);
   });
 
@@ -192,7 +212,9 @@ void main() {
     final book = await books.create(name: '查询');
     await commitService.commit(
       wordBookId: book.id,
-      preview: await previewOf('abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n'),
+      preview: await previewOf(
+        'abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n',
+      ),
     );
     final page = await items.pageByBook(book.id, limit: 2, offset: 1);
     expect(page.length, 2);
@@ -228,10 +250,10 @@ void main() {
     final loaded = await loadItem(target.id);
     expect(loaded.primaryDefinition!.id, target.primaryDefinition!.id);
     expect(loaded.primaryDefinition!.source, DefinitionSource.userImport);
-    expect(
-      loaded.supplementaryDefinitions.map((d) => d.id).toList(),
-      ['def_local', 'def_ai'],
-    );
+    expect(loaded.supplementaryDefinitions.map((d) => d.id).toList(), [
+      'def_local',
+      'def_ai',
+    ]);
     expect(loaded.supplementaryDefinitions.length, 2);
     expect(loaded.hasUserDefinition, isTrue);
   });
@@ -257,7 +279,11 @@ void main() {
     expect(updated.primaryDefinition!.updatedAt, DateTime(2026, 12, 16, 11));
 
     await expectLater(
-      items.updateDefinition(wordItemId: item.id, definitionId: 'missing', text: 'x'),
+      items.updateDefinition(
+        wordItemId: item.id,
+        definitionId: 'missing',
+        text: 'x',
+      ),
       throwsA(isA<ValidationFailure>()),
     );
   });
@@ -279,7 +305,9 @@ void main() {
     final book = await books.create(name: '队列');
     await commitService.commit(
       wordBookId: book.id,
-      preview: await previewOf('abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n'),
+      preview: await previewOf(
+        'abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n',
+      ),
     );
     final db = await fixture.database.database;
     final all = await items.pageByBook(book.id);
@@ -287,15 +315,31 @@ void main() {
 
     final past = DateTime(2026, 12, 15, 4).millisecondsSinceEpoch;
     final future = DateTime(2026, 12, 18, 4).millisecondsSinceEpoch;
-    await db.update('word_item', {'next_review_at': past, 'status': 'review'},
-        where: 'id = ?', whereArgs: [byWord['abandon']!.id]);
-    await db.update('word_item', {'next_review_at': past, 'status': 'suspended'},
-        where: 'id = ?', whereArgs: [byWord['absorb']!.id]);
-    await db.update('word_item', {'next_review_at': future, 'status': 'review'},
-        where: 'id = ?', whereArgs: [byWord['abstract']!.id]);
+    await db.update(
+      'word_item',
+      {'next_review_at': past, 'status': 'review'},
+      where: 'id = ?',
+      whereArgs: [byWord['abandon']!.id],
+    );
+    await db.update(
+      'word_item',
+      {'next_review_at': past, 'status': 'suspended'},
+      where: 'id = ?',
+      whereArgs: [byWord['absorb']!.id],
+    );
+    await db.update(
+      'word_item',
+      {'next_review_at': future, 'status': 'review'},
+      where: 'id = ?',
+      whereArgs: [byWord['abstract']!.id],
+    );
     // 标成错词，验证错词优先
-    await db.update('word_item', {'last_review_correct': 0, 'wrong_at': 1},
-        where: 'id = ?', whereArgs: [byWord['abandon']!.id]);
+    await db.update(
+      'word_item',
+      {'last_review_correct': 0, 'wrong_at': 1},
+      where: 'id = ?',
+      whereArgs: [byWord['abandon']!.id],
+    );
 
     final due = await items.dueQueue(book.id, now: clock.now());
     expect(due.map((item) => item.wordKey), ['abandon']);
@@ -312,11 +356,16 @@ void main() {
     final book = await books.create(name: '新词');
     await commitService.commit(
       wordBookId: book.id,
-      preview: await previewOf('abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n'),
+      preview: await previewOf(
+        'abandon|v. 放弃\nabsorb|v. 吸收\nabstract|adj. 抽象的\n',
+      ),
     );
     final queue = await items.newQueue(book.id, limit: 2);
     expect(queue.length, 2);
-    expect(queue.every((item) => item.scheduling.status == WordStatus.newWord), isTrue);
+    expect(
+      queue.every((item) => item.scheduling.status == WordStatus.newWord),
+      isTrue,
+    );
     expect(await items.newQueue(book.id, limit: 0), isEmpty);
   });
 
@@ -327,7 +376,11 @@ void main() {
       preview: await previewOf('abandon|v. 放弃\n'),
     );
     final item = (await items.pageByBook(book.id)).single;
-    final card = StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: true);
+    final card = StudyCard(
+      item: item,
+      type: QuestionType.wordToDefinition,
+      isNew: true,
+    );
 
     final outcome = await answerService.commitAnswer(
       card: card,
@@ -348,12 +401,86 @@ void main() {
     expect(reloaded.scheduling.nextReviewAt, DateTime(2026, 12, 17, 4));
 
     final db = await fixture.database.database;
-    final logs = await db.query('review_log', where: 'word_item_id = ?', whereArgs: [item.id]);
+    final logs = await db.query(
+      'review_log',
+      where: 'word_item_id = ?',
+      whereArgs: [item.id],
+    );
     expect(logs.single['quality'], 2);
     expect(logs.single['is_correct'], 0);
     expect(logs.single['is_new'], 1);
     expect(logs.single['reviewed_day'], '2026-12-16');
     expect(logs.single['duration_ms'], 4000);
+  });
+
+  test('错词需跨日答对 2 次才出本（AC-1001~1004）', () async {
+    final book = await books.create(name: '错词跨日');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\n'),
+    );
+    final item = (await items.pageByBook(book.id)).single;
+
+    await answerService.commitAnswer(
+      card: StudyCard(item: item, type: QuestionType.wordToDefinition),
+      correct: false,
+      elapsed: const Duration(seconds: 4),
+      reviewedAt: DateTime(2026, 12, 16, 10),
+    );
+
+    // 同一天答对两次：仍在错词本，不能靠刷题出本。
+    for (final hour in const [11, 12]) {
+      final current = await loadItem(item.id);
+      await answerService.commitAnswer(
+        card: StudyCard(item: current, type: QuestionType.wordToDefinition),
+        correct: true,
+        elapsed: const Duration(seconds: 2),
+        reviewedAt: DateTime(2026, 12, 16, hour),
+      );
+    }
+    expect((await loadItem(item.id)).lastReviewCorrect, isFalse);
+    expect(await items.wrongWords(book.id), hasLength(1));
+
+    // 第二天答对第 1 次：仍留在错词本（1/2）。
+    final day2 = await loadItem(item.id);
+    await answerService.commitAnswer(
+      card: StudyCard(item: day2, type: QuestionType.wordToDefinition),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 17, 9),
+    );
+    expect((await loadItem(item.id)).lastReviewCorrect, isFalse);
+    expect(await items.wrongWords(book.id), hasLength(1));
+
+    // 再跨一天答对：移出错词本。
+    final day3 = await loadItem(item.id);
+    await answerService.commitAnswer(
+      card: StudyCard(item: day3, type: QuestionType.wordToDefinition),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 18, 9),
+    );
+    final reloaded = await loadItem(item.id);
+    expect(reloaded.lastReviewCorrect, isTrue);
+    expect(reloaded.wrongAt, isNull);
+    expect(await items.wrongWords(book.id), isEmpty);
+  });
+
+  test('非错词答对一次即标记正确，不会误进错词本', () async {
+    final book = await books.create(name: '正常答对');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\n'),
+    );
+    final item = (await items.pageByBook(book.id)).single;
+    await answerService.commitAnswer(
+      card: StudyCard(item: item, type: QuestionType.wordToDefinition),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 16, 10),
+    );
+    expect((await loadItem(item.id)).lastReviewCorrect, isTrue);
+    expect(await items.wrongWords(book.id), isEmpty);
   });
 
   test('答对：清空 wrong_at，离开错词集合，间隔推进', () async {
@@ -371,16 +498,29 @@ void main() {
       elapsed: const Duration(seconds: 4),
       reviewedAt: DateTime(2026, 12, 16, 10),
     );
-    card = StudyCard(item: await loadItem(item.id), type: QuestionType.wordToDefinition);
-    final outcome = await answerService.commitAnswer(
+    card = StudyCard(
+      item: await loadItem(item.id),
+      type: QuestionType.wordToDefinition,
+    );
+    await answerService.commitAnswer(
       card: card,
       correct: true,
       elapsed: const Duration(seconds: 3),
       reviewedAt: DateTime(2026, 12, 17, 9),
     );
+    // 错词只答对 1 次还不能出本（AC-1002），再跨一天答对才出本。
+    expect((await loadItem(item.id)).lastReviewCorrect, isFalse);
+    final outcome = await answerService.commitAnswer(
+      card: StudyCard(
+        item: await loadItem(item.id),
+        type: QuestionType.wordToDefinition,
+      ),
+      correct: true,
+      elapsed: const Duration(seconds: 3),
+      reviewedAt: DateTime(2026, 12, 18, 9),
+    );
     expect(outcome.answer.quality, 4);
-    expect(outcome.state.intervalDays, 1);
-    expect(outcome.state.nextReviewAt, DateTime(2026, 12, 18, 4));
+    expect(outcome.state.intervalDays, greaterThan(1));
 
     final reloaded = await loadItem(item.id);
     expect(reloaded.lastReviewCorrect, isTrue);
@@ -404,7 +544,10 @@ void main() {
       reviewedAt: DateTime(2026, 12, 16, 10),
     );
     final second = await answerService.commitAnswer(
-      card: StudyCard(item: await loadItem(item.id), type: QuestionType.wordToDefinition),
+      card: StudyCard(
+        item: await loadItem(item.id),
+        type: QuestionType.wordToDefinition,
+      ),
       correct: true,
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 16, 20),
@@ -418,7 +561,10 @@ void main() {
       [item.id],
     );
     expect(Sqflite.firstIntValue(logs), 2);
-    expect(await reviews.newLearnedToday(book.id, DateTime(2026, 12, 16, 22)), 0);
+    expect(
+      await reviews.newLearnedToday(book.id, DateTime(2026, 12, 16, 22)),
+      0,
+    );
   });
 
   test('学习日以 04:00 切分：凌晨 2 点算前一天', () async {
@@ -429,14 +575,22 @@ void main() {
     );
     final item = (await items.pageByBook(book.id)).single;
     await answerService.commitAnswer(
-      card: StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: true),
+      card: StudyCard(
+        item: item,
+        type: QuestionType.wordToDefinition,
+        isNew: true,
+      ),
       correct: true,
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 17, 2, 30),
       isNew: true,
     );
     final db = await fixture.database.database;
-    final log = (await db.query('review_log', where: 'word_item_id = ?', whereArgs: [item.id])).single;
+    final log = (await db.query(
+      'review_log',
+      where: 'word_item_id = ?',
+      whereArgs: [item.id],
+    )).single;
     expect(log['reviewed_day'], '2026-12-16');
   });
 
@@ -470,12 +624,21 @@ void main() {
     expect(counts.single.reviews, 2);
     expect(counts.single.newWords, 1);
     expect(counts.single.wrong, 1);
-    expect(await reviews.newLearnedToday(book.id, DateTime(2026, 12, 16, 23)), 1);
-    expect(await reviews.newLearnedToday('other_book', DateTime(2026, 12, 16, 23)), 0);
+    expect(
+      await reviews.newLearnedToday(book.id, DateTime(2026, 12, 16, 23)),
+      1,
+    );
+    expect(
+      await reviews.newLearnedToday('other_book', DateTime(2026, 12, 16, 23)),
+      0,
+    );
   });
 
   test('设置 KV：默认值来自代码，写入可覆盖', () async {
-    final settings = SqliteSettingsRepository(database: fixture.database, clock: clock);
+    final settings = SqliteSettingsRepository(
+      database: fixture.database,
+      clock: clock,
+    );
     expect(await settings.read('definition.bold_mode'), 'source');
     expect(await settings.readInt('review.day_start_hour', fallback: 0), 4);
     expect(await settings.readBool('tts.enabled', fallback: false), isTrue);
@@ -494,7 +657,10 @@ void main() {
     expect(preview.rows[1].selected, isTrue);
     final merged = const ImportPreviewEditor().autoDedupe(preview);
     expect(merged.rows.length, 1);
-    final result = await commitService.commit(wordBookId: book.id, preview: merged);
+    final result = await commitService.commit(
+      wordBookId: book.id,
+      preview: merged,
+    );
     expect(result.insertedItems, 1);
     expect(result.skippedRows, 0);
     expect((await items.pageByBook(book.id)).length, 1);

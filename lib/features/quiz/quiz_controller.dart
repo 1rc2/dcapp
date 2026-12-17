@@ -5,10 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/di/providers.dart';
+import '../../domain/entities/word_book.dart';
 import '../../domain/entities/word_item.dart';
 import '../../domain/study/question_policy.dart';
 import '../../domain/study/study_session.dart';
 import 'quiz_models.dart';
+
 enum QuizPhase { loading, error, question, feedback, finished }
 
 /// 单局刷题状态机：加载队列 → 出题 → 只判定一次 → 反馈 → 下一题。
@@ -46,26 +48,36 @@ class QuizController extends ChangeNotifier {
   Timer? _autoNext;
   bool _disposed = false;
 
+  /// 提交中：防止同一次作答被连点两次，重复写 review_log 与重复推进 SM-2。
+  bool _submitting = false;
+
+  /// 下一题的防抖：快速连点不能跳过题目。
+  DateTime? _lastAdvanceAt;
+
+  bool get canAnswer => phase == QuizPhase.question && !_submitting;
+
   StudyCard? get card => session?.current;
   int get answered => session?.answeredCount ?? 0;
   int get total => session?.total ?? 0;
-  int get progressIndex =>
-      (answered + (phase == QuizPhase.feedback ? 0 : 1)).clamp(1, total == 0 ? 1 : total).toInt();
+  int get progressIndex => (answered + (phase == QuizPhase.feedback ? 0 : 1))
+      .clamp(1, total == 0 ? 1 : total)
+      .toInt();
   bool get isListening => card?.type == QuestionType.listening;
 
   String get questionLabel => switch (card?.type) {
-        QuestionType.wordToDefinition => '看词选义',
-        QuestionType.definitionToWord => '看义选词',
-        QuestionType.listening => '听音选词',
-        _ => '选择题',
-      };
+    QuestionType.wordToDefinition => '看词选义',
+    QuestionType.definitionToWord => '看义选词',
+    QuestionType.listening => '听音选词',
+    _ => '选择题',
+  };
 
   String get questionText {
     final current = card;
     if (current == null) return '';
     return switch (current.type) {
       QuestionType.wordToDefinition => current.item.word,
-      QuestionType.definitionToWord => current.item.primaryDefinition?.text ?? '',
+      QuestionType.definitionToWord =>
+        current.item.primaryDefinition?.text ?? '',
       QuestionType.listening => '听发音，选出正确的单词',
       _ => current.item.word,
     };
@@ -86,6 +98,10 @@ class QuizController extends ChangeNotifier {
       }
       bookName = overview.book.name;
       _startedAt = now;
+      if (overview.book.state == BookState.removed) {
+        _fail('这本词书已移出计划。重新加入后才能继续学，进度不会丢。');
+        return;
+      }
       if (overview.stats.total == 0) {
         _fail('这本词书还没有单词。先导入一些单词再来吧。');
         return;
@@ -144,7 +160,8 @@ class QuizController extends ChangeNotifier {
     }
   }
 
-  bool sourceIsEmpty(List<WordItem> due, List<WordItem> newWords) => due.isEmpty && newWords.isEmpty;
+  bool sourceIsEmpty(List<WordItem> due, List<WordItem> newWords) =>
+      due.isEmpty && newWords.isEmpty;
 
   List<WordItem> _withDefinitions(List<WordItem> items) => items
       .where((item) {
@@ -175,13 +192,26 @@ class QuizController extends ChangeNotifier {
     final newCards = <StudyCard>[];
     for (final item in _pool) {
       final isNew = _newIds.contains(item.id);
-      (isNew ? newCards : due).add(StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: isNew));
+      (isNew ? newCards : due).add(
+        StudyCard(
+          item: item,
+          type: QuestionType.wordToDefinition,
+          isNew: isNew,
+        ),
+      );
     }
     final selected = <StudyCard>[];
-    final limit = mode == QuizMode.wrong ? 30 : 20;
+    // 03 文档 P11：单局最多 40 题，超过建议分两次。
+    final limit = mode == QuizMode.wrong ? 30 : 40;
     if (mode == QuizMode.wrong) {
       for (final item in _pool.take(limit)) {
-        selected.add(StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: false));
+        selected.add(
+          StudyCard(
+            item: item,
+            type: QuestionType.wordToDefinition,
+            isNew: false,
+          ),
+        );
       }
     } else {
       // 今日任务：到期复习优先，剩余名额再给新词（AC-1004）。
@@ -194,10 +224,17 @@ class QuizController extends ChangeNotifier {
       final card = selected[index];
       final type = switch (index % 3) {
         1 => QuestionType.definitionToWord,
-        2 => speechAvailable ? QuestionType.listening : QuestionType.wordToDefinition,
+        2 =>
+          speechAvailable
+              ? QuestionType.listening
+              : QuestionType.wordToDefinition,
         _ => QuestionType.wordToDefinition,
       };
-      selected[index] = StudyCard(item: card.item, type: type, isNew: card.isNew);
+      selected[index] = StudyCard(
+        item: card.item,
+        type: type,
+        isNew: card.isNew,
+      );
     }
     // 只保留 pool 中仍存在的词（防御性）
     selected.removeWhere((card) => !byId.containsKey(card.item.id));
@@ -231,26 +268,36 @@ class QuizController extends ChangeNotifier {
   }
 
   String _answerText(StudyCard current) => switch (current.type) {
-        QuestionType.wordToDefinition => current.item.primaryDefinition?.text ?? '',
-        _ => current.item.word,
-      };
+    QuestionType.wordToDefinition => current.item.primaryDefinition?.text ?? '',
+    _ => current.item.word,
+  };
 
   Future<void> answer(String option) async {
-    if (phase != QuizPhase.question) return;
+    if (!canAnswer) return;
     final current = card;
     if (current == null) return;
+    _submitting = true;
+    _notify();
     final now = _ref.read(clockProvider).now();
-    final elapsed = _shownAt == null ? Duration.zero : now.difference(_shownAt!);
+    final elapsed = _shownAt == null
+        ? Duration.zero
+        : now.difference(_shownAt!);
     final correct = option == correctOption;
     try {
-      final outcome = await _ref.read(reviewCommitServiceProvider).commitAnswer(
+      final outcome = await _ref
+          .read(reviewCommitServiceProvider)
+          .commitAnswer(
             card: current,
             correct: correct,
             elapsed: elapsed,
             reviewedAt: now,
             isNew: current.isNew,
           );
-      final answer = session!.submit(correct: correct, elapsed: elapsed, reviewedAt: now);
+      final answer = session!.submit(
+        correct: correct,
+        elapsed: elapsed,
+        reviewedAt: now,
+      );
       _chosenByItem[current.item.id] = option;
       chosenOption = option;
       quality = answer.quality;
@@ -264,10 +311,19 @@ class QuizController extends ChangeNotifier {
     } on Object catch (error) {
       actionError = '提交失败，请再试一次。$error';
       _notify();
+    } finally {
+      _submitting = false;
+      _notify();
     }
   }
 
   void advance() {
+    final now = DateTime.now();
+    if (_lastAdvanceAt != null &&
+        now.difference(_lastAdvanceAt!).inMilliseconds < 250) {
+      return;
+    }
+    _lastAdvanceAt = now;
     _autoNext?.cancel();
     if (phase == QuizPhase.finished) return;
     final current = session;
@@ -285,7 +341,11 @@ class QuizController extends ChangeNotifier {
 
   void _speakIfNeeded() {
     final current = card;
-    if (current == null || current.type != QuestionType.listening || !speechAvailable) return;
+    if (current == null ||
+        current.type != QuestionType.listening ||
+        !speechAvailable) {
+      return;
+    }
     unawaited(_ref.read(speechServiceProvider).speak(current.item.word));
   }
 
@@ -299,12 +359,14 @@ class QuizController extends ChangeNotifier {
     final answers = session?.answers ?? const <StudyAnswer>[];
     final wrong = <QuizWrongEntry>[];
     for (final answer in answers.where((answer) => !answer.correct)) {
-      wrong.add(QuizWrongEntry(
-        word: answer.card.item.word,
-        correctText: answer.card.item.primaryDefinition?.text ?? '',
-        chosen: _chosenByItem[answer.card.item.id] ?? '（未记录）',
-        source: answer.card.item.primaryDefinition?.source,
-      ));
+      wrong.add(
+        QuizWrongEntry(
+          word: answer.card.item.word,
+          correctText: answer.card.item.primaryDefinition?.text ?? '',
+          chosen: _chosenByItem[answer.card.item.id] ?? '（未记录）',
+          source: answer.card.item.primaryDefinition?.source,
+        ),
+      );
     }
     final now = _ref.read(clockProvider).now();
     return QuizResult(

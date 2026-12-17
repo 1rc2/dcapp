@@ -14,15 +14,18 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     required AppDatabase database,
     Clock clock = const SystemClock(),
     this.dayStartHour = defaultStudyDayStartHour,
-  })  : _database = database,
-        _clock = clock;
+  }) : _database = database,
+       _clock = clock;
 
   final AppDatabase _database;
   final Clock _clock;
   final int dayStartHour;
 
   @override
-  Future<List<BookOverview>> bookOverviews({required DateTime now}) async {
+  Future<List<BookOverview>> bookOverviews({
+    required DateTime now,
+    bool includeRemoved = false,
+  }) async {
     final db = await _database.database;
     final today = studyDayKey(now, dayStartHour: dayStartHour);
     final nowMillis = now.millisecondsSinceEpoch;
@@ -31,7 +34,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       '''SELECT id, name, description, source_book_id, daily_new_limit, sort_order, state,
                 created_at, updated_at, deleted_at
          FROM word_book
-         WHERE deleted_at IS NULL AND state = 'active'
+         WHERE deleted_at IS NULL${includeRemoved ? '' : " AND state = 'active'"}
          ORDER BY sort_order ASC, updated_at DESC''',
     );
     if (books.isEmpty) return const [];
@@ -74,52 +77,69 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       [today, today],
     );
 
-    final itemsByBook = {for (final row in itemRows) row['book_id'] as String: row};
-    final reviewsByBook = {for (final row in reviewRows) row['book_id'] as String: row};
+    final itemsByBook = {
+      for (final row in itemRows) row['book_id'] as String: row,
+    };
+    final reviewsByBook = {
+      for (final row in reviewRows) row['book_id'] as String: row,
+    };
 
-    return books.map((row) {
-      final id = row['id'] as String;
-      final item = itemsByBook[id];
-      final review = reviewsByBook[id];
-      final total = _int(item?['total']);
-      final learned = _int(item?['learned']);
-      final stats = BookStats(
-        total: total,
-        learned: learned,
-        dueToday: _int(item?['due_today']),
-        mastered: _int(item?['mastered']),
-      );
-      return BookOverview(
-        book: WordBook(
-          id: id,
-          name: row['name'] as String,
-          description: row['description'] as String?,
-          sourceBookId: row['source_book_id'] as String?,
-          dailyNewLimit: _int(row['daily_new_limit'], fallback: 20),
-          sortOrder: _int(row['sort_order']),
-          state: BookState.fromDb(row['state'] as String?),
-          createdAt: DateTime.fromMillisecondsSinceEpoch(_int(row['created_at'])),
-          updatedAt: DateTime.fromMillisecondsSinceEpoch(_int(row['updated_at'])),
-        ),
-        stats: stats,
-        learnedTodayNew: _int(review?['new_today']),
-        reviewedToday: _int(review?['reviewed_today']),
-        wrongCount: _int(item?['wrong_count']),
-        userDefinitionWords: _int(item?['user_words']),
-        dictDefinitionWords: _int(item?['dict_words']),
-        missingDefinitionWords: _int(item?['missing_words']),
-        totalReviews: _int(review?['total_reviews']),
-        correctReviews: _int(review?['correct_reviews']),
-        lastReviewedAt: review?['last_at'] == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(_int(review?['last_at'])),
-      );
-    }).toList(growable: false);
+    return books
+        .map((row) {
+          final id = row['id'] as String;
+          final item = itemsByBook[id];
+          final review = reviewsByBook[id];
+          final total = _int(item?['total']);
+          final learned = _int(item?['learned']);
+          final stats = BookStats(
+            total: total,
+            learned: learned,
+            dueToday: _int(item?['due_today']),
+            mastered: _int(item?['mastered']),
+          );
+          return BookOverview(
+            book: WordBook(
+              id: id,
+              name: row['name'] as String,
+              description: row['description'] as String?,
+              sourceBookId: row['source_book_id'] as String?,
+              dailyNewLimit: _int(row['daily_new_limit'], fallback: 20),
+              sortOrder: _int(row['sort_order']),
+              state: BookState.fromDb(row['state'] as String?),
+              createdAt: DateTime.fromMillisecondsSinceEpoch(
+                _int(row['created_at']),
+              ),
+              updatedAt: DateTime.fromMillisecondsSinceEpoch(
+                _int(row['updated_at']),
+              ),
+            ),
+            stats: stats,
+            learnedTodayNew: _int(review?['new_today']),
+            reviewedToday: _int(review?['reviewed_today']),
+            wrongCount: _int(item?['wrong_count']),
+            userDefinitionWords: _int(item?['user_words']),
+            dictDefinitionWords: _int(item?['dict_words']),
+            missingDefinitionWords: _int(item?['missing_words']),
+            totalReviews: _int(review?['total_reviews']),
+            correctReviews: _int(review?['correct_reviews']),
+            lastReviewedAt: review?['last_at'] == null
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(_int(review?['last_at'])),
+          );
+        })
+        .toList(growable: false);
   }
 
   @override
-  Future<BookOverview?> bookOverview(String bookId, {required DateTime now}) async {
-    final overviews = await bookOverviews(now: now);
+  Future<BookOverview?> bookOverview(
+    String bookId, {
+    required DateTime now,
+    bool includeRemoved = true,
+  }) async {
+    final overviews = await bookOverviews(
+      now: now,
+      includeRemoved: includeRemoved,
+    );
     for (final overview in overviews) {
       if (overview.book.id == bookId) return overview;
     }
@@ -145,8 +165,11 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     );
     final allDays = dayRows.map((row) => row['day'] as String).toSet();
 
-    final from = DateTime(todayStart.year, todayStart.month, todayStart.day)
-        .subtract(const Duration(days: 6));
+    final from = DateTime(
+      todayStart.year,
+      todayStart.month,
+      todayStart.day,
+    ).subtract(const Duration(days: 6));
     final weekRows = await db.rawQuery(
       '''SELECT reviewed_day AS day,
                 SUM(is_new) AS new_words,
@@ -171,7 +194,8 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       for (var i = 0; i < 7; i++)
         () {
           final day = formatStudyDay(from.add(Duration(days: i)));
-          return byDay[day] ?? DailyCount(day: day, newWords: 0, reviews: 0, wrong: 0);
+          return byDay[day] ??
+              DailyCount(day: day, newWords: 0, reviews: 0, wrong: 0);
         }(),
     ];
 
@@ -182,7 +206,10 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       [formatStudyDay(monthStart), formatStudyDay(monthEnd)],
     );
 
-    final dueToday = books.fold<int>(0, (sum, book) => sum + book.stats.dueToday);
+    final dueToday = books.fold<int>(
+      0,
+      (sum, book) => sum + book.stats.dueToday,
+    );
     return StudySummary(
       books: books,
       learnedToday: _int(aggregate.first['learned_today']),
@@ -199,12 +226,18 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
   @override
   Future<void> setDailyNewLimit(String bookId, int limit) async {
     if (limit < 0 || limit > 200) {
-      throw const ValidationFailure('每日新词上限需要在 0~200 之间。', field: 'dailyNewLimit');
+      throw const ValidationFailure(
+        '每日新词上限需要在 0~200 之间。',
+        field: 'dailyNewLimit',
+      );
     }
     final db = await _database.database;
     final affected = await db.update(
       'word_book',
-      {'daily_new_limit': limit, 'updated_at': _clock.now().millisecondsSinceEpoch},
+      {
+        'daily_new_limit': limit,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
       where: 'id = ? AND deleted_at IS NULL',
       whereArgs: [bookId],
     );
@@ -217,12 +250,12 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
   static int _streak(Set<String> days, DateTime todayStart) {
     var cursor = DateTime(todayStart.year, todayStart.month, todayStart.day);
     if (!days.contains(formatStudyDay(cursor))) {
-      cursor = cursor.subtract(const Duration(days: 1));
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
     }
     var streak = 0;
     while (days.contains(formatStudyDay(cursor))) {
       streak++;
-      cursor = cursor.subtract(const Duration(days: 1));
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
     }
     return streak;
   }

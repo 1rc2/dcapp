@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/di/feature_providers.dart';
 import '../../domain/study/question_policy.dart';
 import '../common/source_tag.dart';
 import '../common/status_views.dart';
@@ -21,7 +22,8 @@ class QuizPage extends ConsumerStatefulWidget {
   ConsumerState<QuizPage> createState() => _QuizPageState();
 }
 
-class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver {
+class _QuizPageState extends ConsumerState<QuizPage>
+    with WidgetsBindingObserver {
   late final QuizController _controller;
   bool _navigated = false;
   bool _resumePrompted = false;
@@ -30,7 +32,11 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller = QuizController(ref: ref, bookId: widget.bookId, mode: widget.mode);
+    _controller = QuizController(
+      ref: ref,
+      bookId: widget.bookId,
+      mode: widget.mode,
+    );
     _controller.addListener(_onChanged);
     unawaited(_controller.load());
   }
@@ -57,10 +63,18 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('继续本局？'),
-            content: Text('已答 ${_controller.answered}/${_controller.total} 题，进度已经记下了。'),
+            content: Text(
+              '已答 ${_controller.answered}/${_controller.total} 题，进度已经记下了。',
+            ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('结束本局')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('继续')),
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('结束本局'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('继续'),
+              ),
             ],
           ),
         );
@@ -72,6 +86,12 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
   void _onChanged() {
     if (_controller.phase == QuizPhase.finished && !_navigated) {
       _navigated = true;
+      // 一局结束就把计划/统计/词书卡片的缓存全部作废：
+      // 否则返回计划页看到的还是开局前的数字（tab 页在 Shell 里一直活着）。
+      ref.invalidate(studySummaryProvider);
+      ref.invalidate(booksOverviewProvider);
+      ref.invalidate(bookOverviewProvider(widget.bookId));
+      ref.invalidate(officialBookCardsProvider);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           context.pushReplacement(
@@ -92,10 +112,18 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('结束本局？'),
-        content: Text('已记录 ${_controller.answered} 题的作答，剩下 ${_controller.total - _controller.answered} 题留在今天。'),
+        content: Text(
+          '已记录 ${_controller.answered} 题的作答，剩下 ${_controller.total - _controller.answered} 题留在今天。',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('结束本局')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('继续'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('结束本局'),
+          ),
         ],
       ),
     );
@@ -113,7 +141,9 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
         appBar: AppBar(
           leading: IconButton(onPressed: _exit, icon: const Icon(Icons.close)),
           title: Text(
-            _controller.bookName.isEmpty ? '刷题' : '刷题 · ${_controller.bookName}',
+            _controller.bookName.isEmpty
+                ? '刷题'
+                : '刷题 · ${_controller.bookName}',
             style: const TextStyle(fontSize: 16),
           ),
           actions: [
@@ -177,7 +207,9 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(4),
                 child: LinearProgressIndicator(
-                  value: controller.total == 0 ? 0 : controller.progressIndex / controller.total,
+                  value: controller.total == 0
+                      ? 0
+                      : controller.progressIndex / controller.total,
                   minHeight: 5,
                 ),
               ),
@@ -190,7 +222,10 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
           ],
         ),
         if (controller.speechNotice != null)
-          NoticeBar(message: controller.speechNotice!, severity: NoticeSeverity.info),
+          NoticeBar(
+            message: controller.speechNotice!,
+            severity: NoticeSeverity.info,
+          ),
         const SizedBox(height: 24),
         Container(
           width: double.infinity,
@@ -208,22 +243,24 @@ class _QuizPageState extends ConsumerState<QuizPage> with WidgetsBindingObserver
             child: _OptionTile(
               text: option,
               state: _optionState(controller, option),
-              onTap: showFeedback ? null : () => controller.answer(option),
+              onTap: controller.canAnswer
+                  ? () => controller.answer(option)
+                  : null,
             ),
           ),
         if (controller.actionError != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(controller.actionError!, style: TextStyle(color: scheme.error, fontSize: 12)),
+            child: Text(
+              controller.actionError!,
+              style: TextStyle(color: scheme.error, fontSize: 12),
+            ),
           ),
         if (showFeedback) ...[
           const SizedBox(height: 12),
           _FeedbackPanel(controller: controller),
           const SizedBox(height: 8),
-          TextButton(
-            onPressed: controller.advance,
-            child: const Text('继续'),
-          ),
+          TextButton(onPressed: controller.advance, child: const Text('继续')),
         ],
       ],
     );
@@ -279,10 +316,17 @@ class _QuestionContent extends StatelessWidget {
             textAlign: TextAlign.center,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 19, height: 1.5, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              fontSize: 19,
+              height: 1.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 8),
-          Text('选出对应的单词', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+          Text(
+            '选出对应的单词',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
         ],
       );
     }
@@ -301,7 +345,10 @@ class _QuestionContent extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 8),
-        Text('选出正确释义', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+        Text(
+          '选出正确释义',
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
       ],
     );
   }
@@ -319,7 +366,10 @@ class _OptionTile extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final (border, background) = switch (state) {
       _OptionState.idle => (scheme.outlineVariant, Colors.white),
-      _OptionState.correct => (const Color(0xFF2E7D32), const Color(0xFFE8F5E9)),
+      _OptionState.correct => (
+        const Color(0xFF2E7D32),
+        const Color(0xFFE8F5E9),
+      ),
       _OptionState.wrong => (scheme.error, const Color(0xFFFFEBEE)),
       _OptionState.disabled => (scheme.outlineVariant, const Color(0xFFF5F5F5)),
     };
@@ -335,10 +385,16 @@ class _OptionTile extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              border: Border.all(color: border, width: state == _OptionState.idle ? 1 : 1.5),
+              border: Border.all(
+                color: border,
+                width: state == _OptionState.idle ? 1 : 1.5,
+              ),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Text(text, style: const TextStyle(fontSize: 15, height: 1.4)),
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 15, height: 1.4),
+            ),
           ),
         ),
       ),
@@ -384,7 +440,10 @@ class _FeedbackPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('答错了。正确释义：', style: TextStyle(fontSize: 14, color: scheme.error)),
+          Text(
+            '答错了。正确释义：',
+            style: TextStyle(fontSize: 14, color: scheme.error),
+          ),
           const SizedBox(height: 4),
           Wrap(
             spacing: 6,
@@ -392,7 +451,10 @@ class _FeedbackPanel extends StatelessWidget {
             children: [
               Text(
                 primary?.text ?? '',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               if (primary != null) SourceTag(source: primary.source),
             ],

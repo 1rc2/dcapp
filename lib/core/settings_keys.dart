@@ -15,4 +15,16 @@ abstract final class SettingKeys {
 
   /// 备份提醒当天已关闭的日期键。
   static const backupReminderDismissedOn = 'backup.reminder_dismissed_on';
+
+  /// 每日提醒（06 文档 §C）。
+  static const reminderEnabled = 'reminder.enabled';
+  static const reminderMode = 'reminder.mode';
+  static const reminderHour = 'reminder.hour';
+  static const reminderMinute = 'reminder.minute';
+  static const reminderOnlyWhenPending = 'reminder.only_when_pending';
+
+  /// 版本检查与提示频率（06 文档 §B）。
+  static const updateLastCheckAt = 'update.last_check_at';
+  static const updateLastPromptCode = 'update.last_prompt_code';
+  static const updateLastPromptAt = 'update.last_prompt_at';
 }

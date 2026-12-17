@@ -1,43 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
-enum AiFailureKind {
-  network,
-  timeout,
-  cancelled,
-  auth,
-  quota,
-  rateLimited,
-  modelNotFound,
-  badRequest,
-  server,
-  emptyResponse,
-}
+import '../../domain/ai/ai_failure.dart';
 
-/// AI 调用失败。UI 依据 kind 展示具体原因，绝不显示原始密钥。
-class AiCallException implements Exception {
-  const AiCallException({
-    required this.kind,
-    required this.message,
-    required this.retryable,
-    this.statusCode,
-    this.rawBody,
-    this.attempts = 1,
-  });
-
-  final AiFailureKind kind;
-  final String message;
-  final bool retryable;
-  final int? statusCode;
-  final String? rawBody;
-  final int attempts;
-
-  @override
-  String toString() => 'AiCallException(${kind.name}, $statusCode): $message';
-}
+export '../../domain/ai/ai_failure.dart';
 
 class AiMessage {
   const AiMessage.system(this.content) : role = 'system';
@@ -89,7 +59,7 @@ class AiCancelToken {
 /// OpenAI 兼容协议适配器。
 ///
 /// 超时/重试策略（详见 04 文档）：
-///   * 默认 90s 总超时，连通性测试用 15s；
+///   * 默认 90s 总超时，连通性测试用 10s（06 文档 A1.3）；
 ///   * 网络错误、超时、429、5xx 最多重试 2 次（共 3 次），指数退避 + 抖动；
 ///   * 401/402/400 不重试，直接给出可读原因；
 ///   * 429 优先遵循 Retry-After，且不超过 10s；
@@ -99,8 +69,8 @@ class AiGateway {
     http.Client Function()? clientFactory,
     this.maxAttempts = 3,
     Random? random,
-  })  : _clientFactory = clientFactory ?? http.Client.new,
-        _random = random ?? Random();
+  }) : _clientFactory = clientFactory ?? http.Client.new,
+       _random = random ?? Random();
 
   final http.Client Function() _clientFactory;
   final int maxAttempts;
@@ -152,13 +122,14 @@ class AiGateway {
           return _parseSuccess(response.body);
         }
 
-        final error = _mapHttpError(response, apiKey);
+        final error = _mapHttpError(response, apiKey, model);
         final body = response.body.toLowerCase();
 
         // 少数模型/网关不认 response_format，降级重试一次纯文本模式
         if (response.statusCode == 400 &&
             jsonMode &&
-            (body.contains('response_format') || body.contains('json_object'))) {
+            (body.contains('response_format') ||
+                body.contains('json_object'))) {
           jsonMode = false;
           continue;
         }
@@ -168,18 +139,31 @@ class AiGateway {
       } on TimeoutException {
         final error = AiCallException(
           kind: AiFailureKind.timeout,
-          message: '请求超时（${options.timeout.inSeconds}s），请检查网络或换用更快的模型。',
+          message: '连接超时，可能是网络或代理问题。',
           retryable: true,
           attempts: attempt,
         );
         if (attempt >= maxAttempts) throw error;
         await _sleepBeforeRetry(attempt, null);
       } on http.ClientException catch (e) {
+        final error = _clientFailure(e.message, apiKey, attempt);
+        if (!error.retryable || attempt >= maxAttempts) throw error;
+        await _sleepBeforeRetry(attempt, null);
+      } on HandshakeException catch (e) {
+        throw AiCallException(
+          kind: AiFailureKind.tls,
+          message: '安全连接失败，检查系统时间或代理证书。',
+          retryable: false,
+          attempts: attempt,
+          rawBody: _sanitize(e.message, apiKey),
+        );
+      } on SocketException catch (e) {
         final error = AiCallException(
           kind: AiFailureKind.network,
-          message: '网络请求失败：${_sanitize(e.message, apiKey)}',
+          message: '网络不可达，检查网络或代理设置。',
           retryable: true,
           attempts: attempt,
+          rawBody: _sanitize(e.message, apiKey),
         );
         if (attempt >= maxAttempts) throw error;
         await _sleepBeforeRetry(attempt, null);
@@ -224,38 +208,123 @@ class AiGateway {
     final usage = decoded['usage'];
     return AiChatResponse(
       content: content,
-      promptTokens: usage is Map ? (usage['prompt_tokens'] as num?)?.toInt() : null,
-      completionTokens: usage is Map ? (usage['completion_tokens'] as num?)?.toInt() : null,
+      promptTokens: usage is Map
+          ? (usage['prompt_tokens'] as num?)?.toInt()
+          : null,
+      completionTokens: usage is Map
+          ? (usage['completion_tokens'] as num?)?.toInt()
+          : null,
       rawBody: body,
     );
   }
 
-  AiCallException _mapHttpError(http.Response response, String apiKey) {
-    final raw = response.body;
-    final message = _extractErrorMessage(raw) ?? 'HTTP ${response.statusCode}';
-    final kind = switch (response.statusCode) {
-      401 || 403 => AiFailureKind.auth,
-      402 => AiFailureKind.quota,
-      404 => AiFailureKind.modelNotFound,
-      429 => AiFailureKind.rateLimited,
-      >= 500 => AiFailureKind.server,
-      _ => AiFailureKind.badRequest,
-    };
-    final retryable = kind == AiFailureKind.rateLimited || kind == AiFailureKind.server;
+  /// HTTP 状态码 → 失败分类（严格对齐 06 文档 A1.4 的文案）。
+  AiCallException _mapHttpError(
+    http.Response response,
+    String apiKey,
+    String model,
+  ) {
+    final status = response.statusCode;
+    final body = response.body;
+    final detail = _shorten(_extractErrorMessage(body) ?? '');
+    final lower = '$detail ${body.toLowerCase()}';
+
+    bool has(List<String> keys) => keys.any(lower.contains);
+
+    final AiFailureKind kind;
+    final String message;
+    final bool retryable;
+    switch (status) {
+      case 401:
+        kind = AiFailureKind.auth;
+        message = 'Key 无效或已失效，请检查是否复制完整。';
+        retryable = false;
+      case 403:
+        kind = AiFailureKind.forbidden;
+        message = '这个 Key 没有调用该模型的权限，或服务未开通。';
+        retryable = false;
+      case 402:
+        kind = AiFailureKind.quota;
+        message = '账户额度不足，请到服务商控制台充值。';
+        retryable = false;
+      case 429:
+        kind = AiFailureKind.rateLimited;
+        message = '请求太频繁或已达速率上限，等几十秒再试。';
+        retryable = true;
+      case 404:
+        kind = AiFailureKind.modelNotFound;
+        message = '模型名「$model」不存在，检查拼写或换成服务商列出的模型。';
+        retryable = false;
+      case 400:
+        if (has([
+          'context',
+          'maximum',
+          'too long',
+          'too many tokens',
+          'token 上限',
+          '上下文',
+        ])) {
+          kind = AiFailureKind.contextTooLong;
+          message = '内容太长超出了模型上限，减少词量或清空对话再试。';
+          retryable = false;
+        } else if (has([
+          'content_filter',
+          'content filter',
+          'safety',
+          'policy',
+          '审核',
+          '敏感',
+        ])) {
+          kind = AiFailureKind.contentPolicy;
+          message = '内容被服务商拒绝，换个说法再试。';
+          retryable = false;
+        } else {
+          kind = AiFailureKind.badRequest;
+          message = '请求被服务端拒绝（400），检查 Base URL、模型名与参数。';
+          retryable = false;
+        }
+      default:
+        if (status >= 500) {
+          kind = AiFailureKind.server;
+          message = '服务商暂时故障，稍后再试。';
+          retryable = true;
+        } else {
+          kind = AiFailureKind.badRequest;
+          message = '请求被拒绝（$status），检查 Base URL 与模型名。';
+          retryable = false;
+        }
+    }
+
     return AiCallException(
       kind: kind,
-      message: switch (kind) {
-        AiFailureKind.auth => '密钥无效或无权限（401/403）。请到设置页重新填写。',
-        AiFailureKind.quota => '额度不足或未开通计费（402）。请检查服务商账户。',
-        AiFailureKind.modelNotFound => '模型不存在（404）：$message',
-        AiFailureKind.rateLimited => '请求过于频繁（429），已自动重试。',
-        AiFailureKind.server => '服务商暂时不可用（${response.statusCode}）。',
-        _ => '请求被拒绝（${response.statusCode}）：$message',
-      },
+      message: detail.isEmpty ? message : '$message（$detail）',
       retryable: retryable,
-      statusCode: response.statusCode,
+      statusCode: status,
+      rawBody: _sanitize(body, apiKey),
+    );
+  }
+
+  /// 连接层异常：TLS/证书 与 DNS/Socket 必须区分，否则用户不知道该改系统时间
+  /// 还是改网络。
+  AiCallException _clientFailure(String raw, String apiKey, int attempt) {
+    final lower = raw.toLowerCase();
+    final tls =
+        lower.contains('handshake') ||
+        lower.contains('certificate') ||
+        lower.contains('tls') ||
+        lower.contains('ssl');
+    return AiCallException(
+      kind: tls ? AiFailureKind.tls : AiFailureKind.network,
+      message: tls ? '安全连接失败，检查系统时间或代理证书。' : '网络不可达，检查网络或代理设置。',
+      retryable: !tls,
+      attempts: attempt,
       rawBody: _sanitize(raw, apiKey),
     );
+  }
+
+  static String _shorten(String text) {
+    final trimmed = text.trim();
+    return trimmed.length > 160 ? trimmed.substring(0, 160) : trimmed;
   }
 
   Future<void> _sleepBeforeRetry(int attempt, String? retryAfter) async {
@@ -275,7 +344,9 @@ class AiGateway {
       final decoded = jsonDecode(body);
       if (decoded is Map) {
         final error = decoded['error'];
-        if (error is Map && error['message'] is String) return error['message'] as String;
+        if (error is Map && error['message'] is String) {
+          return error['message'] as String;
+        }
         if (decoded['message'] is String) return decoded['message'] as String;
       }
     } on FormatException {
@@ -284,8 +355,12 @@ class AiGateway {
     return null;
   }
 
+  /// 日志/异常文本脱敏：Key 与 Authorization 头都不能原样出现。
   static String _sanitize(String text, String apiKey) {
-    if (apiKey.isEmpty) return text;
-    return text.replaceAll(apiKey, '***');
+    var result = text;
+    if (apiKey.isNotEmpty) {
+      result = result.replaceAll(apiKey, '***');
+    }
+    return result.replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer sk-****');
   }
 }

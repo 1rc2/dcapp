@@ -29,7 +29,11 @@ enum QuizType {
 }
 
 class ContractRejection {
-  const ContractRejection({required this.index, required this.reason, this.raw});
+  const ContractRejection({
+    required this.index,
+    required this.reason,
+    this.raw,
+  });
 
   final int index;
   final String reason;
@@ -119,41 +123,57 @@ class AiQuizContract {
         continue;
       }
       final map = raw.cast<Object?, Object?>();
-      final type = _typeAliases[(map['type'] ?? '').toString().trim().toLowerCase()];
+      final type =
+          _typeAliases[(map['type'] ?? '').toString().trim().toLowerCase()];
       final question = (map['question'] ?? '').toString().trim();
       final answer = (map['answer'] ?? '').toString().trim();
       final options = _stringList(map['options']);
       final word = (map['word'] ?? '').toString().trim();
 
       if (type == null) {
-        rejections.add(ContractRejection(index: i, reason: '未知题型 ${map['type']}', raw: raw));
+        rejections.add(
+          ContractRejection(index: i, reason: '未知题型 ${map['type']}', raw: raw),
+        );
         continue;
       }
       if (question.isEmpty || question.length > 800) {
-        rejections.add(ContractRejection(index: i, reason: '题干为空或过长', raw: raw));
+        rejections.add(
+          ContractRejection(index: i, reason: '题干为空或过长', raw: raw),
+        );
         continue;
       }
       if (answer.isEmpty || answer.length > 500) {
-        rejections.add(ContractRejection(index: i, reason: '答案为空或过长', raw: raw));
+        rejections.add(
+          ContractRejection(index: i, reason: '答案为空或过长', raw: raw),
+        );
         continue;
       }
-      if (type == QuizType.choice && (options.length < 3 || options.length > 6)) {
-        rejections.add(ContractRejection(index: i, reason: '选择题选项数应为 3~6', raw: raw));
+      if (type == QuizType.choice &&
+          (options.length < 3 || options.length > 6)) {
+        rejections.add(
+          ContractRejection(index: i, reason: '选择题选项数应为 3~6', raw: raw),
+        );
         continue;
       }
-      if (allowedWords.isNotEmpty && word.isNotEmpty && !allowedWords.contains(word.toLowerCase())) {
-        rejections.add(ContractRejection(index: i, reason: '单词 $word 不在本次词表内', raw: raw));
+      if (allowedWords.isNotEmpty &&
+          word.isNotEmpty &&
+          !allowedWords.contains(word.toLowerCase())) {
+        rejections.add(
+          ContractRejection(index: i, reason: '单词 $word 不在本次词表内', raw: raw),
+        );
         continue;
       }
 
-      items.add(AiQuizQuestion(
-        type: type,
-        question: question,
-        options: options,
-        answer: answer,
-        explain: _optionalText(map['explain'], 1000),
-        word: word.isEmpty ? null : word,
-      ));
+      items.add(
+        AiQuizQuestion(
+          type: type,
+          question: question,
+          options: options,
+          answer: answer,
+          explain: _optionalText(map['explain'], 1000),
+          word: word.isEmpty ? null : word,
+        ),
+      );
     }
 
     return ContractResult(items: items, rejections: rejections);
@@ -172,7 +192,10 @@ class AiQuizContract {
 class AiMasteryContract {
   const AiMasteryContract();
 
-  ContractResult<AiMasteryScore> parse(Object? json, {Set<String> allowedWords = const {}}) {
+  ContractResult<AiMasteryScore> parse(
+    Object? json, {
+    Set<String> allowedWords = const {},
+  }) {
     final list = json is List ? json : const <Object?>[];
     final items = <AiMasteryScore>[];
     final rejections = <ContractRejection>[];
@@ -186,24 +209,33 @@ class AiMasteryContract {
       final map = raw.cast<Object?, Object?>();
       final word = (map['word'] ?? '').toString().trim().toLowerCase();
       final scoreRaw = map['score'];
-      final score = scoreRaw is num ? scoreRaw.round() : int.tryParse('${scoreRaw ?? ''}');
+      final score = scoreRaw is num
+          ? scoreRaw.round()
+          : int.tryParse('${scoreRaw ?? ''}');
 
-      if (word.isEmpty || (allowedWords.isNotEmpty && !allowedWords.contains(word))) {
-        rejections.add(ContractRejection(index: i, reason: '单词不在词表内：$word', raw: raw));
+      if (word.isEmpty ||
+          (allowedWords.isNotEmpty && !allowedWords.contains(word))) {
+        rejections.add(
+          ContractRejection(index: i, reason: '单词不在词表内：$word', raw: raw),
+        );
         continue;
       }
       if (score == null || score < 0 || score > 100) {
-        rejections.add(ContractRejection(index: i, reason: 'score 非法：$scoreRaw', raw: raw));
+        rejections.add(
+          ContractRejection(index: i, reason: 'score 非法：$scoreRaw', raw: raw),
+        );
         continue;
       }
 
       final level = _normalizeLevel((map['level'] ?? '').toString(), score);
-      items.add(AiMasteryScore(
-        word: word,
-        score: score,
-        level: level,
-        reason: _optionalText(map['reason'], 300),
-      ));
+      items.add(
+        AiMasteryScore(
+          word: word,
+          score: score,
+          level: level,
+          reason: _optionalText(map['reason'], 300),
+        ),
+      );
     }
 
     return ContractResult(items: items, rejections: rejections);
@@ -225,10 +257,10 @@ class AiMasteryContract {
         (score >= 80
             ? 'productive'
             : score >= 60
-                ? 'known'
-                : score >= 40
-                    ? 'familiar'
-                    : 'unseen');
+            ? 'known'
+            : score >= 40
+            ? 'familiar'
+            : 'unseen');
   }
 }
 

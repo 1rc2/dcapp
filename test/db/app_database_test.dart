@@ -28,45 +28,51 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 5);
-    expect(schemaVersion, 5);
+    expect(await db.getVersion(), 6);
+    expect(schemaVersion, 6);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-    ))
-        .map((row) => row['name'])
-        .toSet();
-    expect(
-      tables,
-      {
-        'ai_provider_config',
-        'ai_task',
-        'ai_test_item',
-        'ai_test_record',
-        'app_setting',
-        'import_session',
-        'review_log',
-        'word_book',
-        'word_definition',
-        'word_item',
-      },
-    );
+    )).map((row) => row['name']).toSet();
+    expect(tables, {
+      'ai_provider_config',
+      'ai_task',
+      'ai_test_item',
+      'ai_test_record',
+      'app_setting',
+      'import_session',
+      'review_log',
+      'word_book',
+      'word_definition',
+      'word_item',
+    });
     expect(tables, isNot(contains('ai_config')));
 
-    final itemColumns =
-        (await db.rawQuery('PRAGMA table_info(word_item)')).map((r) => r['name']).toSet();
-    expect(itemColumns, containsAll(['ease_factor', 'last_review_correct', 'wrong_at', 'word_key']));
+    final itemColumns = (await db.rawQuery(
+      'PRAGMA table_info(word_item)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      itemColumns,
+      containsAll([
+        'ease_factor',
+        'last_review_correct',
+        'wrong_at',
+        'word_key',
+      ]),
+    );
     expect(itemColumns, isNot(contains('legacy_memory_level')));
     expect(itemColumns, isNot(contains('definition')));
 
-    final providerColumns =
-        (await db.rawQuery('PRAGMA table_info(ai_provider_config)')).map((r) => r['name']).toSet();
+    final providerColumns = (await db.rawQuery(
+      'PRAGMA table_info(ai_provider_config)',
+    )).map((r) => r['name']).toSet();
     expect(providerColumns, contains('key_ref'));
     expect(providerColumns, isNot(contains('api_key')));
 
-    final bookColumns =
-        (await db.rawQuery('PRAGMA table_info(word_book)')).map((r) => r['name']).toSet();
+    final bookColumns = (await db.rawQuery(
+      'PRAGMA table_info(word_book)',
+    )).map((r) => r['name']).toSet();
     expect(bookColumns, containsAll(['source_book_id', 'state']));
 
     // 不再使用版本戳文件，版本以 PRAGMA user_version 为准
@@ -92,10 +98,12 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 5);
+    expect(await reopened.getVersion(), 6);
     expect(
       Sqflite.firstIntValue(
-        await reopened.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'book_a'"),
+        await reopened.rawQuery(
+          "SELECT COUNT(*) FROM word_book WHERE id = 'book_a'",
+        ),
       ),
       1,
     );
@@ -108,10 +116,12 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 5);
+    expect(await db.getVersion(), 6);
     expect(
       Sqflite.firstIntValue(
-        await db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='word_item'"),
+        await db.rawQuery(
+          "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='word_item'",
+        ),
       ),
       1,
     );
@@ -149,15 +159,21 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 5);
+    expect(await restored.getVersion(), 6);
     expect(
       Sqflite.firstIntValue(
-        await restored.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'keep_me'"),
+        await restored.rawQuery(
+          "SELECT COUNT(*) FROM word_book WHERE id = 'keep_me'",
+        ),
       ),
       1,
     );
     expect(
-      Sqflite.firstIntValue(await restored.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'lost'")),
+      Sqflite.firstIntValue(
+        await restored.rawQuery(
+          "SELECT COUNT(*) FROM word_book WHERE id = 'lost'",
+        ),
+      ),
       0,
     );
     await appDb.verifyIntegrity();
@@ -188,17 +204,26 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     await expectLater(
       appDb.database,
-      throwsA(isA<DatabaseFailure>()
-          .having((e) => e.message, 'message', contains('卸载重装'))
-          .having((e) => e.message, 'message', contains('v3'))),
+      throwsA(
+        isA<DatabaseFailure>()
+            .having((e) => e.message, 'message', contains('卸载重装'))
+            .having((e) => e.message, 'message', contains('v3')),
+      ),
     );
 
     final after = await databaseFactoryFfi.openDatabase(path);
     expect(await after.getVersion(), 3);
-    expect(Sqflite.firstIntValue(await after.rawQuery('SELECT COUNT(*) FROM marker')), 1);
     expect(
       Sqflite.firstIntValue(
-        await after.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE name='word_item'"),
+        await after.rawQuery('SELECT COUNT(*) FROM marker'),
+      ),
+      1,
+    );
+    expect(
+      Sqflite.firstIntValue(
+        await after.rawQuery(
+          "SELECT COUNT(*) FROM sqlite_master WHERE name='word_item'",
+        ),
       ),
       0,
     );
@@ -216,29 +241,33 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     await expectLater(
       appDb.database,
-      throwsA(isA<DatabaseFailure>()
-          .having((e) => e.message, 'message', contains('v0'))
-          .having((e) => e.message, 'message', contains('卸载重装'))),
+      throwsA(
+        isA<DatabaseFailure>()
+            .having((e) => e.message, 'message', contains('v0'))
+            .having((e) => e.message, 'message', contains('卸载重装')),
+      ),
     );
   });
 
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 6');
+    await raw.execute('PRAGMA user_version = 7');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     await expectLater(
       appDb.database,
-      throwsA(isA<DatabaseFailure>()
-          .having((e) => e.message, 'message', contains('升级 App'))
-          .having((e) => e.message, 'message', contains('v6'))),
+      throwsA(
+        isA<DatabaseFailure>()
+            .having((e) => e.message, 'message', contains('升级 App'))
+            .having((e) => e.message, 'message', contains('v6')),
+      ),
     );
   });
 
-  test('v4 库增量升级到 v5：补官方词书列，旧数据保留', () async {
+  test('v4 库增量升级到 v6：补官方词书列与错词连续答对字段，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -269,16 +298,27 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 5);
-    final row = (await db.query('word_book', where: 'id = ?', whereArgs: ['old_book'])).first;
+    expect(await db.getVersion(), 6);
+    final row = (await db.query(
+      'word_book',
+      where: 'id = ?',
+      whereArgs: ['old_book'],
+    )).first;
     expect(row['name'], '升级前词书');
     expect(row['source_book_id'], isNull);
     expect(row['state'], 'active');
+    final itemColumns = (await db.rawQuery(
+      'PRAGMA table_info(word_item)',
+    )).map((r) => r['name']).toSet();
+    expect(itemColumns, containsAll(['correct_streak', 'last_correct_day']));
     await appDb.close();
   });
 
   test('完整性检查可主动调用', () async {
-    final appDb = AppDatabase(path: dbPath('check.db'), factory: databaseFactoryFfi);
+    final appDb = AppDatabase(
+      path: dbPath('check.db'),
+      factory: databaseFactoryFfi,
+    );
     await appDb.database;
     await expectLater(appDb.verifyIntegrity(), completes);
     await appDb.close();

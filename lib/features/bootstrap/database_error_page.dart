@@ -1,7 +1,13 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/di/ai_providers.dart';
 import '../../app/di/feature_providers.dart';
+import '../../app/di/providers.dart';
+import '../../core/study_day.dart';
+import '../settings/update_page.dart';
 import '../../core/failure.dart';
 import '../../core/startup_trace.dart';
 import '../common/app_theme.dart';
@@ -19,9 +25,49 @@ class AppBootstrap extends ConsumerStatefulWidget {
   ConsumerState<AppBootstrap> createState() => _AppBootstrapState();
 }
 
-class _AppBootstrapState extends ConsumerState<AppBootstrap> {
+class _AppBootstrapState extends ConsumerState<AppBootstrap>
+    with WidgetsBindingObserver {
   Object? _integrityError;
   bool _scheduled = false;
+  String? _lastDayKey;
+  DateTime? _pausedAt;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lastDayKey = studyDayKey(ref.read(clockProvider).now());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 回到前台时校正「学习日」：跨过 04:00、改了系统时间或换了时区，
+  /// 计划与统计必须重算，否则页面上还是昨天的数字。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _pausedAt = ref.read(clockProvider).now();
+      return;
+    }
+    if (state != AppLifecycleState.resumed) return;
+    final now = ref.read(clockProvider).now();
+    final dayKey = studyDayKey(now);
+    final pausedLong =
+        _pausedAt != null && now.difference(_pausedAt!).inMinutes >= 5;
+    if (dayKey == _lastDayKey && !pausedLong) return;
+    _lastDayKey = dayKey;
+    _pausedAt = null;
+    ref.invalidate(studySummaryProvider);
+    ref.invalidate(booksOverviewProvider);
+    ref.invalidate(bookOverviewProvider);
+    ref.invalidate(officialBookCardsProvider);
+    ref.invalidate(aiAvailabilityProvider);
+  }
 
   void _scheduleIntegrityCheck() {
     if (_scheduled) return;
@@ -36,8 +82,17 @@ class _AppBootstrapState extends ConsumerState<AppBootstrap> {
           if (!mounted) return;
           setState(() => _integrityError = error);
         }
+        // 首屏稳定后再静默检查更新：失败不打扰，有更新才按频率弹窗。
+        if (!mounted || !_shouldAutoCheckUpdates()) return;
+        await runStartupUpdateCheck(context, ref);
       });
     });
+  }
+
+  /// 自动化测试里不联网，避免挂起的 HTTP 请求拖住 widget 测试。
+  bool _shouldAutoCheckUpdates() {
+    if (!Platform.isAndroid) return false;
+    return !Platform.environment.containsKey('FLUTTER_TEST');
   }
 
   void _retryIntegrity() {

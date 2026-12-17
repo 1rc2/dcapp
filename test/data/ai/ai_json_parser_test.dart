@@ -5,7 +5,9 @@ void main() {
   const parser = AiJsonParser();
 
   test('纯 JSON 数组', () {
-    final result = parser.extract('[{"type":"choice","question":"q","answer":"a"}]');
+    final result = parser.extract(
+      '[{"type":"choice","question":"q","answer":"a"}]',
+    );
     expect(result.isSuccess, isTrue);
     expect(result.value, isA<List<Object?>>());
   });

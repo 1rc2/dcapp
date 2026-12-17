@@ -9,6 +9,7 @@ import '../../domain/import/import_models.dart';
 import '../../domain/import/import_preview_editor.dart';
 import '../common/source_tag.dart';
 import '../common/status_views.dart';
+import '../ai/ai_guide.dart';
 import 'import_flow_args.dart';
 
 enum _PreviewFilter { all, pending, missing, duplicate }
@@ -36,8 +37,9 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
     _preview = widget.args.preview;
   }
 
-  List<PreviewRow> get _selected =>
-      _preview.rows.where((row) => row.selected && row.importable).toList(growable: false);
+  List<PreviewRow> get _selected => _preview.rows
+      .where((row) => row.selected && row.importable)
+      .toList(growable: false);
 
   int get _skippedBook => _preview.rows
       .where((row) => row.importable && row.duplicateInBook && !row.selected)
@@ -56,8 +58,14 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
         title: const Text('放弃本次导入？'),
         content: Text('本次导入的 ${_preview.rows.length} 条还没写入，退出就没了。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续编辑')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('放弃')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('继续编辑'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('放弃'),
+          ),
         ],
       ),
     );
@@ -75,7 +83,9 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
       builder: (_) => _PreviewEditSheet(row: row),
     );
     if (text == null) return;
-    setState(() => _preview = _editor.updateDefinition(_preview, row.line, text));
+    setState(
+      () => _preview = _editor.updateDefinition(_preview, row.line, text),
+    );
   }
 
   void _deleteRow(PreviewRow row) {
@@ -86,7 +96,10 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
       ..showSnackBar(
         SnackBar(
           content: const Text('已删除 1 行'),
-          action: SnackBarAction(label: '撤销', onPressed: () => setState(() => _preview = before)),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () => setState(() => _preview = before),
+          ),
         ),
       );
   }
@@ -102,8 +115,14 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
             '有 $conflicts 组重复词的用户释义内容不同。默认保留一条为主释义，其余作为补充释义并存展示，不覆盖任何内容。',
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('合并（并存展示）')),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('合并（并存展示）'),
+            ),
           ],
         ),
       );
@@ -116,9 +135,7 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
     final removed = beforeCount - merged.rows.length;
     showToast(
       context,
-      removed == 0
-          ? '没有可合并的重复行'
-          : '已合并 $removed 行重复；释义已并存，重复的来源只保留一条。',
+      removed == 0 ? '没有可合并的重复行' : '已合并 $removed 行重复；释义已并存，重复的来源只保留一条。',
     );
   }
 
@@ -130,16 +147,22 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
 
     if (selected.length > remaining) {
       final limit = remaining < 0 ? 0 : remaining;
+      final dropped = selected.skip(limit).toList(growable: false);
+      final lineHint = dropped.take(5).map((row) => row.line).join('、');
+      final more = dropped.length > 5 ? ' 等' : '';
       final proceed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('超出单本词书上限'),
           content: Text(
-            '这本词书加满只能有 10000 词，本次会超出 ${selected.length - limit} 条。'
-            '超出的部分不会导入。',
+            '这本词书加满只能有 10000 词，本次会超出 ${dropped.length} 条。'
+            '超出的行（第 $lineHint$more 行）不会导入，行号可在预览里核对。',
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
             FilledButton(
               onPressed: limit == 0 ? null : () => Navigator.pop(context, true),
               child: Text('只导入前 $limit 条'),
@@ -151,7 +174,11 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
       final keep = selected.take(limit).map((row) => row.line).toSet();
       preview = preview.copyWith(
         rows: preview.rows
-            .map((row) => row.importable ? row.copyWith(selected: keep.contains(row.line)) : row)
+            .map(
+              (row) => row.importable
+                  ? row.copyWith(selected: keep.contains(row.line))
+                  : row,
+            )
             .toList(growable: false),
       );
       setState(() => _preview = preview);
@@ -159,12 +186,13 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
 
     setState(() => _committing = true);
     try {
-      final result = await ref.read(importCommitServiceProvider).commit(
-            wordBookId: widget.args.bookId,
-            preview: preview,
-          );
+      final result = await ref
+          .read(importCommitServiceProvider)
+          .commit(wordBookId: widget.args.bookId, preview: preview);
       if (!mounted) return;
       ref.invalidate(booksOverviewProvider);
+      ref.invalidate(studySummaryProvider);
+      ref.invalidate(bookOverviewProvider(widget.args.bookId));
       context.pushReplacement(
         '/import/${widget.args.bookId}/result',
         extra: ImportResultArgs(
@@ -180,9 +208,12 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('写入词书时出错'),
-          content: Text('已导入的 0 条已回滚，你的词书没有变化。\n\n$error'),
+          content: Text('这次写入已整体回滚，词书没有留下半份数据。\n\n$error'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
             FilledButton(
               onPressed: () {
                 Navigator.pop(context);
@@ -219,8 +250,19 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
           title: Text('预览 · ${widget.args.bookName}'),
           actions: [
             TextButton(
-              onPressed: () => showToast(context, '需要先配置 AI 服务商才能用。AI 只补缺失的释义，不会改你写的内容。'),
-              style: TextButton.styleFrom(foregroundColor: scheme.onSurfaceVariant),
+              onPressed: () async {
+                final ok = await requireAiConfigured(
+                  context,
+                  ref,
+                  action: '用 AI 补释义',
+                );
+                if (ok && context.mounted) {
+                  showToast(context, 'AI 补释义会在 0.4.0 开放；现在可以先在缺失筛选里手动补齐。');
+                }
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: scheme.onSurfaceVariant,
+              ),
               child: const Text('AI 补释义'),
             ),
           ],
@@ -245,7 +287,8 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                   ),
                   if (widget.args.existingWords + selected.length > 10000)
                     NoticeBar(
-                      message: '这本词书加满只能有 10000 词，本次超出 '
+                      message:
+                          '这本词书加满只能有 10000 词，本次超出 '
                           '${widget.args.existingWords + selected.length - 10000} 条，确认时会让你选择。',
                       severity: NoticeSeverity.error,
                     ),
@@ -266,7 +309,8 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                             child: ChoiceChip(
                               label: Text(filter.$2),
                               selected: _filter == filter.$1,
-                              onSelected: (_) => setState(() => _filter = filter.$1),
+                              onSelected: (_) =>
+                                  setState(() => _filter = filter.$1),
                             ),
                           ),
                       ],
@@ -283,8 +327,13 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                           row: row,
                           onEdit: () => _editRow(row),
                           onDelete: () => _deleteRow(row),
-                          onToggle: (value) =>
-                              setState(() => _preview = _editor.setSelected(_preview, row.line, value)),
+                          onToggle: (value) => setState(
+                            () => _preview = _editor.setSelected(
+                              _preview,
+                              row.line,
+                              value,
+                            ),
+                          ),
                         );
                       },
                     ),
@@ -308,12 +357,16 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                       Expanded(
                         flex: 2,
                         child: FilledButton(
-                          onPressed: selected.isEmpty || _committing ? null : _commit,
+                          onPressed: selected.isEmpty || _committing
+                              ? null
+                              : _commit,
                           child: _committing
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : Text('确认导入 ${selected.length} 条'),
                         ),
@@ -331,9 +384,20 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
     return switch (_filter) {
       _PreviewFilter.all => rows,
       _PreviewFilter.pending =>
-        rows.where((row) => row.missingDefinition || row.duplicateInBook || row.duplicateInBatch).toList(),
-      _PreviewFilter.missing => rows.where((row) => row.missingDefinition).toList(),
-      _PreviewFilter.duplicate => rows.where((row) => row.duplicateInBatch || row.duplicateInBook).toList(),
+        rows
+            .where(
+              (row) =>
+                  row.missingDefinition ||
+                  row.duplicateInBook ||
+                  row.duplicateInBatch,
+            )
+            .toList(),
+      _PreviewFilter.missing =>
+        rows.where((row) => row.missingDefinition).toList(),
+      _PreviewFilter.duplicate =>
+        rows
+            .where((row) => row.duplicateInBatch || row.duplicateInBook)
+            .toList(),
     };
   }
 }
@@ -405,23 +469,38 @@ class _PreviewRowTile extends StatelessWidget {
           children: [
             SizedBox(
               width: 54,
-              child: Text('第 ${row.line} 行', style: TextStyle(fontSize: 11, color: scheme.error)),
+              child: Text(
+                '第 ${row.line} 行',
+                style: TextStyle(fontSize: 11, color: scheme.error),
+              ),
             ),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('这一行不会被导入。', style: TextStyle(fontSize: 13, color: scheme.error)),
                   Text(
-                    row.issues.map((issue) => issue.raw).where((raw) => raw.isNotEmpty).join(' '),
+                    '这一行不会被导入。',
+                    style: TextStyle(fontSize: 13, color: scheme.error),
+                  ),
+                  Text(
+                    row.issues
+                        .map((issue) => issue.raw)
+                        .where((raw) => raw.isNotEmpty)
+                        .join(' '),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                    ),
                   ),
                 ],
               ),
             ),
-            IconButton(onPressed: onDelete, icon: const Icon(Icons.delete_outline, size: 18)),
+            IconButton(
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline, size: 18),
+            ),
           ],
         ),
       );
@@ -437,9 +516,21 @@ class _PreviewRowTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('第 ${row.line} 行', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                Text(
+                  '第 ${row.line} 行',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
                 if (row.duplicateInBatch)
-                  Text('🟡 同批重复', style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant)),
+                  Text(
+                    '🟡 同批重复',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -454,12 +545,21 @@ class _PreviewRowTile extends StatelessWidget {
                         row.word,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     if (row.duplicateInBook) ...[
                       const SizedBox(width: 6),
-                      Text('🟡 词书已有', style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant)),
+                      Text(
+                        '🟡 词书已有',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -479,16 +579,22 @@ class _PreviewRowTile extends StatelessWidget {
                         row.definition!,
                         style: TextStyle(
                           fontSize: 14,
-                          fontWeight: row.definitionSource == DefinitionSource.userImport
+                          fontWeight:
+                              row.definitionSource ==
+                                  DefinitionSource.userImport
                               ? FontWeight.w700
                               : FontWeight.w400,
                         ),
                       ),
-                      if (row.definitionSource != null) SourceTag(source: row.definitionSource!),
+                      if (row.definitionSource != null)
+                        SourceTag(source: row.definitionSource!),
                       if (row.supplements.isNotEmpty)
                         Text(
                           '+${row.supplements.length} 条补充',
-                          style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                     ],
                   ),
@@ -500,14 +606,26 @@ class _PreviewRowTile extends StatelessWidget {
                         onChanged: (value) => onToggle(value ?? false),
                         visualDensity: VisualDensity.compact,
                       ),
-                      Text('仍然插入', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                      Text(
+                        '仍然插入',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   ),
               ],
             ),
           ),
-          IconButton(onPressed: onEdit, icon: const Icon(Icons.edit_outlined, size: 18)),
-          IconButton(onPressed: onDelete, icon: const Icon(Icons.delete_outline, size: 18)),
+          IconButton(
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit_outlined, size: 18),
+          ),
+          IconButton(
+            onPressed: onDelete,
+            icon: const Icon(Icons.delete_outline, size: 18),
+          ),
         ],
       ),
     );
@@ -552,7 +670,10 @@ class _PreviewEditSheetState extends State<_PreviewEditSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(widget.row.word, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          Text(
+            widget.row.word,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
           const SizedBox(height: 12),
           TextField(
             controller: _controller,

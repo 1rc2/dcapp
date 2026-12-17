@@ -41,9 +41,9 @@ class AiTaskService {
     required AppDatabase database,
     required IdGenerator ids,
     required Clock clock,
-  })  : _database = database,
-        _ids = ids,
-        _clock = clock;
+  }) : _database = database,
+       _ids = ids,
+       _clock = clock;
 
   final AppDatabase _database;
   final IdGenerator _ids;
@@ -60,7 +60,11 @@ class AiTaskService {
   }) async {
     final db = await _database.database;
     final requestKey = sha256
-        .convert(utf8.encode('$kind|${wordBookId ?? '-'}|${wordKeys.join(',')}|v$promptVersion'))
+        .convert(
+          utf8.encode(
+            '$kind|${wordBookId ?? '-'}|${wordKeys.join(',')}|v$promptVersion',
+          ),
+        )
         .toString();
 
     final existing = await db.query(
@@ -106,7 +110,8 @@ class AiTaskService {
       DatabaseExecutor txn,
       List<String> chunk,
       AiChatResponse response,
-    ) persistChunk,
+    )
+    persistChunk,
   }) async {
     final db = await _database.database;
     var offset = task.cursorOffset.clamp(0, wordKeys.length).toInt();
@@ -125,7 +130,10 @@ class AiTaskService {
           await txn.update(
             'ai_task',
             {
-              'cursor_json': jsonEncode({'offset': offset, 'total': wordKeys.length}),
+              'cursor_json': jsonEncode({
+                'offset': offset,
+                'total': wordKeys.length,
+              }),
               'status': AiTaskStatus.running,
               'attempts': attempts,
               'updated_at': _clock.now().millisecondsSinceEpoch,
@@ -154,7 +162,10 @@ class AiTaskService {
 
     await db.update(
       'ai_task',
-      {'status': AiTaskStatus.done, 'updated_at': _clock.now().millisecondsSinceEpoch},
+      {
+        'status': AiTaskStatus.done,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
       where: 'id = ?',
       whereArgs: [task.id],
     );
@@ -164,15 +175,23 @@ class AiTaskService {
     final db = await _database.database;
     await db.update(
       'ai_task',
-      {'status': AiTaskStatus.cancelled, 'updated_at': _clock.now().millisecondsSinceEpoch},
+      {
+        'status': AiTaskStatus.cancelled,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
       where: 'id = ?',
       whereArgs: [taskId],
     );
   }
 
-  Future<void> _markFailed(String taskId, int attempts, AiCallException error) async {
+  Future<void> _markFailed(
+    String taskId,
+    int attempts,
+    AiCallException error,
+  ) async {
     final db = await _database.database;
-    final paused = error.kind == AiFailureKind.network ||
+    final paused =
+        error.kind == AiFailureKind.network ||
         error.kind == AiFailureKind.timeout ||
         error.kind == AiFailureKind.rateLimited ||
         error.kind == AiFailureKind.server;

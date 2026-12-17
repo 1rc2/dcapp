@@ -53,6 +53,7 @@ enum ImportIssueCode {
   duplicateInBook('DUPLICATE_IN_BOOK'),
   missingDefinition('MISSING_DEFINITION'),
   headerSkipped('HEADER_SKIPPED'),
+  commentSkipped('COMMENT_SKIPPED'),
   noRows('NO_ROWS'),
   limitExceeded('LIMIT_EXCEEDED'),
   encryptedFile('ENCRYPTED_FILE'),
@@ -80,12 +81,12 @@ class RowIssue {
   final String raw;
 
   Map<String, Object?> toJson() => {
-        'line': line,
-        'code': code.code,
-        'message': message,
-        'severity': severity.name,
-        'raw': raw.length > 200 ? raw.substring(0, 200) : raw,
-      };
+    'line': line,
+    'code': code.code,
+    'message': message,
+    'severity': severity.name,
+    'raw': raw.length > 200 ? raw.substring(0, 200) : raw,
+  };
 
   @override
   String toString() => '第 $line 行 [${code.code}] $message';
@@ -93,7 +94,11 @@ class RowIssue {
 
 /// 解析后的原始行，不做业务校验。
 class RawTableRow {
-  const RawTableRow({required this.line, required this.cells, required this.raw});
+  const RawTableRow({
+    required this.line,
+    required this.cells,
+    required this.raw,
+  });
 
   final int line;
   final List<String> cells;
@@ -189,7 +194,8 @@ class PreviewRow {
   final bool selected;
 
   bool get hasError => issues.any((i) => i.severity == IssueSeverity.error);
-  bool get missingDefinition => definition == null || definition!.trim().isEmpty;
+  bool get missingDefinition =>
+      definition == null || definition!.trim().isEmpty;
   bool get importable => !hasError;
 
   PreviewRow copyWith({
@@ -240,15 +246,15 @@ class ImportStats {
   final int skippedEmptyRows;
 
   Map<String, Object?> toJson() => {
-        'totalRows': totalRows,
-        'importableRows': importableRows,
-        'userDefinitions': userDefinitions,
-        'missingDefinitions': missingDefinitions,
-        'duplicateInBatch': duplicateInBatch,
-        'duplicateInBook': duplicateInBook,
-        'errorRows': errorRows,
-        'skippedEmptyRows': skippedEmptyRows,
-      };
+    'totalRows': totalRows,
+    'importableRows': importableRows,
+    'userDefinitions': userDefinitions,
+    'missingDefinitions': missingDefinitions,
+    'duplicateInBatch': duplicateInBatch,
+    'duplicateInBook': duplicateInBook,
+    'errorRows': errorRows,
+    'skippedEmptyRows': skippedEmptyRows,
+  };
 }
 
 class ImportPreview {

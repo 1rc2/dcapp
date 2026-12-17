@@ -48,10 +48,10 @@ class _FakeOverview implements StudyOverviewRepository {
       );
 
   @override
-  Future<List<BookOverview>> bookOverviews({required DateTime now}) async => [overview];
+  Future<List<BookOverview>> bookOverviews({required DateTime now, bool includeRemoved = false}) async => [overview];
 
   @override
-  Future<BookOverview?> bookOverview(String bookId, {required DateTime now}) async => overview;
+  Future<BookOverview?> bookOverview(String bookId, {required DateTime now, bool includeRemoved = true}) async => overview;
 
   @override
   Future<StudySummary> summary({required DateTime now}) async => StudySummary(

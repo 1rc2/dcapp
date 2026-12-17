@@ -43,7 +43,8 @@ class BookOverview {
 
   double get accuracy => totalReviews == 0 ? 0 : correctReviews / totalReviews;
 
-  bool get hasTodayTask => stats.dueToday > 0 || newRemaining > 0 || wrongCount > 0;
+  bool get hasTodayTask =>
+      stats.dueToday > 0 || newRemaining > 0 || wrongCount > 0;
 }
 
 class StudySummary {
@@ -72,13 +73,25 @@ class StudySummary {
   final int totalReviews;
 
   bool get hasActivity => totalReviews > 0;
-  int get totalNewToday => books.fold(0, (sum, book) => sum + book.learnedTodayNew);
-  int get totalNewLimit => books.fold(0, (sum, book) => sum + book.book.dailyNewLimit);
+  int get totalNewToday =>
+      books.fold(0, (sum, book) => sum + book.learnedTodayNew);
+  int get totalNewLimit =>
+      books.fold(0, (sum, book) => sum + book.book.dailyNewLimit);
 }
 
 abstract interface class StudyOverviewRepository {
-  Future<List<BookOverview>> bookOverviews({required DateTime now});
-  Future<BookOverview?> bookOverview(String bookId, {required DateTime now});
+  /// [includeRemoved] 为 true 时一并返回「已移出计划」的词书（详情页要用）。
+  Future<List<BookOverview>> bookOverviews({
+    required DateTime now,
+    bool includeRemoved = false,
+  });
+
+  /// 详情/刷题入口默认包含已移出计划的词书，由调用方决定是否允许学习。
+  Future<BookOverview?> bookOverview(
+    String bookId, {
+    required DateTime now,
+    bool includeRemoved = true,
+  });
   Future<StudySummary> summary({required DateTime now});
   Future<void> setDailyNewLimit(String bookId, int limit);
 }

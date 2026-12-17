@@ -29,8 +29,10 @@ class PromptTemplates {
 score 含义：0=完全没印象，40=见过但不熟，60=认得释义，80=能在语境中使用，100=稳定掌握。
 ''';
 
-  static String masteryUser(List<String> words, {required String answerStatsJson}) =>
-      '单词表：${jsonEncode(words)}\n近期答题统计：$answerStatsJson';
+  static String masteryUser(
+    List<String> words, {
+    required String answerStatsJson,
+  }) => '单词表：${jsonEncode(words)}\n近期答题统计：$answerStatsJson';
 
   static const String diagnosisSystem = '''
 你是学习诊断分析师。分析错题数据，只输出 JSON：
@@ -46,5 +48,6 @@ score 含义：0=完全没印象，40=见过但不熟，60=认得释义，80=能
 要求：每条不超过 60 个汉字；不要编造生僻义项；不确定 phonetic 就留空字符串。
 ''';
 
-  static String fillDefinitionUser(List<String> words) => '需要补释义的单词：${jsonEncode(words)}';
+  static String fillDefinitionUser(List<String> words) =>
+      '需要补释义的单词：${jsonEncode(words)}';
 }

@@ -43,15 +43,17 @@ class AiJsonParser {
       final hasStart = text.contains('{') || text.contains('[');
       return JsonExtractionResult(
         raw: raw,
-        error: hasStart
-            ? 'JSON 不完整：括号未闭合，可能被截断。'
-            : '返回文本中找不到 JSON 起始符（{ 或 [）。',
+        error: hasStart ? 'JSON 不完整：括号未闭合，可能被截断。' : '返回文本中找不到 JSON 起始符（{ 或 [）。',
       );
     }
 
     final parsed = _tryDecode(candidate);
     if (parsed != null) {
-      return JsonExtractionResult(value: parsed, raw: raw, repaired: text != raw.trim());
+      return JsonExtractionResult(
+        value: parsed,
+        raw: raw,
+        repaired: text != raw.trim(),
+      );
     }
 
     final sanitized = _stripTrailingCommas(candidate);
@@ -161,7 +163,11 @@ class AiJsonParser {
       }
       if (ch == ',') {
         var j = i + 1;
-        while (j < text.length && (text[j] == ' ' || text[j] == '\n' || text[j] == '\r' || text[j] == '\t')) {
+        while (j < text.length &&
+            (text[j] == ' ' ||
+                text[j] == '\n' ||
+                text[j] == '\r' ||
+                text[j] == '\t')) {
           j++;
         }
         if (j < text.length && (text[j] == ']' || text[j] == '}')) {

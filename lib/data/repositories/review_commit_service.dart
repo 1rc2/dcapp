@@ -5,7 +5,6 @@ import '../../domain/srs/sm2.dart';
 import '../../domain/study/review_committer.dart';
 import '../../domain/study/study_session.dart';
 import '../db/app_database.dart';
-import 'word_item_repository_sqlite.dart';
 
 /// 一次答题 = 一个事务：写 review_log + 更新 word_item 调度与错词标记。
 ///
@@ -21,10 +20,10 @@ class ReviewCommitService implements ReviewCommitter {
     Clock clock = const SystemClock(),
     Sm2Scheduler scheduler = const Sm2Scheduler(),
     this.dayStartHour = defaultStudyDayStartHour,
-  })  : _database = database,
-        _ids = ids,
-        _clock = clock,
-        _scheduler = scheduler;
+  }) : _database = database,
+       _ids = ids,
+       _clock = clock,
+       _scheduler = scheduler;
 
   final AppDatabase _database;
   final IdGenerator _ids;
@@ -52,8 +51,11 @@ class ReviewCommitService implements ReviewCommitter {
       timing: card.timing,
       reviewedAt: reviewedAt,
     );
-    final advancedState =
-        _scheduler.review(state: card.item.scheduling, quality: answer.quality, reviewedAt: reviewedAt);
+    final advancedState = _scheduler.review(
+      state: card.item.scheduling,
+      quality: answer.quality,
+      reviewedAt: reviewedAt,
+    );
     final dayKey = studyDayKey(reviewedAt, dayStartHour: dayStartHour);
     final db = await _database.database;
     var advanced = true;
@@ -70,6 +72,47 @@ class ReviewCommitService implements ReviewCommitter {
       advanced = sameDay.isEmpty;
 
       final state = advanced ? advancedState : card.item.scheduling;
+
+      // 错词出本规则（04 AC-1001~1004）：答错进本；之后必须「跨学习日」
+      // 连续答对 2 次才出本。同一天连刷两次不能出本，防止作弊式刷词。
+      final current = await txn.query(
+        'word_item',
+        columns: [
+          'last_review_correct',
+          'correct_streak',
+          'last_correct_day',
+          'wrong_at',
+        ],
+        where: 'id = ?',
+        whereArgs: [card.item.id],
+        limit: 1,
+      );
+      final currentRow = current.isEmpty
+          ? const <String, Object?>{}
+          : current.first;
+      final previousCorrect = (currentRow['last_review_correct'] as num?)
+          ?.toInt();
+      final previousStreak =
+          (currentRow['correct_streak'] as num?)?.toInt() ?? 0;
+      final lastCorrectDay = currentRow['last_correct_day'] as String?;
+      final previousWrongAt = (currentRow['wrong_at'] as num?)?.toInt();
+
+      final wasWrong = previousCorrect == 0;
+      // 答错当天再答对不算「跨日答对」：否则当天连刷两次就能把错词刷出去。
+      final wrongDay = previousWrongAt == null
+          ? null
+          : studyDayKey(
+              DateTime.fromMillisecondsSinceEpoch(previousWrongAt),
+              dayStartHour: dayStartHour,
+            );
+      final sameDayAsWrong = wasWrong && wrongDay == dayKey;
+      final streak = correct
+          ? (lastCorrectDay == dayKey || sameDayAsWrong
+                ? previousStreak
+                : previousStreak + 1)
+          : 0;
+      final leavesWrongBook = correct && (!wasWrong || streak >= 2);
+
       await txn.insert('review_log', {
         'id': _ids.next(),
         'word_item_id': card.item.id,
@@ -84,11 +127,23 @@ class ReviewCommitService implements ReviewCommitter {
       });
       await txn.update(
         'word_item',
-        SqliteWordItemRepository.reviewUpdateValues(
-          state,
-          correct: correct,
-          reviewedAt: reviewedAt,
-        ),
+        {
+          'status': state.status.dbValue,
+          'ease_factor': state.easeFactor,
+          'interval_days': state.intervalDays,
+          'repetitions': state.repetitions,
+          'lapses': state.lapses,
+          'next_review_at': state.nextReviewAt?.millisecondsSinceEpoch,
+          'last_review_at':
+              (state.lastReviewAt ?? reviewedAt).millisecondsSinceEpoch,
+          'last_review_correct': correct ? (leavesWrongBook ? 1 : 0) : 0,
+          'wrong_at': correct
+              ? (leavesWrongBook ? null : previousWrongAt)
+              : reviewedAt.millisecondsSinceEpoch,
+          'correct_streak': streak,
+          'last_correct_day': correct ? dayKey : null,
+          'updated_at': reviewedAt.millisecondsSinceEpoch,
+        },
         where: 'id = ?',
         whereArgs: [card.item.id],
       );

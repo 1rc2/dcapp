@@ -59,6 +59,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _onChanged(String value) {
+    // 清空按钮要立刻跟随输入出现/消失；查询本身仍然防抖 200ms。
+    setState(() {});
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 200), _runSearch);
   }

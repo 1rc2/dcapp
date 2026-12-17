@@ -39,7 +39,9 @@ void main() {
   });
 
   test('CSV 引号与逗号', () {
-    final table = parser.parse('"abandon","v. to give up, to leave"\n"ability","n. 能力"\n');
+    final table = parser.parse(
+      '"abandon","v. to give up, to leave"\n"ability","n. 能力"\n',
+    );
     expect(table.rows.first.cells, ['abandon', 'v. to give up, to leave']);
   });
 
@@ -67,7 +69,10 @@ void main() {
   test('CRLF / CR / LF 混用：行号仍是物理行号', () {
     final table = parser.parse('\r\nabandon|v. 放弃\r\n\r\nabsorb|v. 吸收\r');
     expect(table.rows.map((r) => r.line).toList(), [2, 4]);
-    expect(table.rows.map((r) => r.cells.first).toList(), ['abandon', 'absorb']);
+    expect(table.rows.map((r) => r.cells.first).toList(), [
+      'abandon',
+      'absorb',
+    ]);
     expect(table.skippedEmptyRows, 2);
   });
 
@@ -90,9 +95,25 @@ void main() {
   });
 
   test('单行超长是错误行，其余行仍然解析（不静默丢整份文件）', () {
-    final table = parser.parse('abandon|v. 放弃\nlong|${'x' * 2100}\nabsorb|v. 吸收\n');
+    final table = parser.parse(
+      'abandon|v. 放弃\nlong|${'x' * 2100}\nabsorb|v. 吸收\n',
+    );
     expect(table.rows.length, 2);
     expect(table.issues.single.line, 2);
     expect(table.issues.single.code, ImportIssueCode.rowTooLong);
+  });
+
+  test('导出 TXT 的 # 书名分节行会被跳过，备份可以重新导入', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '# 四级核心\nabandon|v. 放弃\n# 考研核心\nability|n. 能力\n',
+    );
+    expect(table.rows.map((row) => row.cells.first), ['abandon', 'ability']);
+    expect(
+      table.issues.where(
+        (issue) => issue.code == ImportIssueCode.commentSkipped,
+      ),
+      hasLength(2),
+    );
   });
 }

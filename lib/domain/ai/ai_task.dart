@@ -47,19 +47,19 @@ class AiTask {
   bool get isFinished => status == AiTaskStatus.done;
 
   Map<String, Object?> toRow() => {
-        'id': id,
-        'kind': kind,
-        'provider_config_id': providerConfigId,
-        'word_book_id': bookId,
-        'record_id': recordId,
-        'request_key': requestKey,
-        'prompt_version': promptVersion,
-        'payload_json': payloadJson,
-        'cursor_json': jsonEncode({'offset': cursorOffset, 'total': total}),
-        'status': status,
-        'attempts': attempts,
-        'last_error': lastError,
-      };
+    'id': id,
+    'kind': kind,
+    'provider_config_id': providerConfigId,
+    'word_book_id': bookId,
+    'record_id': recordId,
+    'request_key': requestKey,
+    'prompt_version': promptVersion,
+    'payload_json': payloadJson,
+    'cursor_json': jsonEncode({'offset': cursorOffset, 'total': total}),
+    'status': status,
+    'attempts': attempts,
+    'last_error': lastError,
+  };
 
   static AiTask fromRow(Map<String, Object?> row) {
     final cursor = _decodeCursor(row['cursor_json']);

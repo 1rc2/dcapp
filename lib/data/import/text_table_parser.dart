@@ -39,14 +39,31 @@ class TextTableParser {
         skippedEmpty++;
         continue;
       }
+      // 导出 TXT 用 `# 书名` 做分节标记；再次导入时必须跳过，
+      // 否则会把「# 四级核心」当成一个单词，备份文件就导不回来了。
+      if (raw.trimLeft().startsWith('#')) {
+        issues.add(
+          RowIssue(
+            line: lineNumber,
+            code: ImportIssueCode.commentSkipped,
+            message: '注释行，已跳过。',
+            severity: IssueSeverity.info,
+            raw: raw,
+          ),
+        );
+        continue;
+      }
       if (raw.length > maxLineLength) {
-        issues.add(RowIssue(
-          line: lineNumber,
-          code: ImportIssueCode.rowTooLong,
-          message: '该行长度 ${raw.length} 字符，超过 $maxLineLength，已跳过。'
-              '请检查是否把整段内容粘成了一行。',
-          raw: raw,
-        ));
+        issues.add(
+          RowIssue(
+            line: lineNumber,
+            code: ImportIssueCode.rowTooLong,
+            message:
+                '该行长度 ${raw.length} 字符，超过 $maxLineLength，已跳过。'
+                '请检查是否把整段内容粘成了一行。',
+            raw: raw,
+          ),
+        );
         continue;
       }
 
@@ -57,32 +74,38 @@ class TextTableParser {
         headerChecked = true;
         if (isHeaderRow(cleaned)) {
           headerSkipped = true;
-          issues.add(RowIssue(
-            line: lineNumber,
-            code: ImportIssueCode.headerSkipped,
-            message: '已识别并跳过表头行。',
-            severity: IssueSeverity.info,
-            raw: raw,
-          ));
+          issues.add(
+            RowIssue(
+              line: lineNumber,
+              code: ImportIssueCode.headerSkipped,
+              message: '已识别并跳过表头行。',
+              severity: IssueSeverity.info,
+              raw: raw,
+            ),
+          );
           continue;
         }
       }
 
       if (cleaned.length > 2 && cleaned.skip(2).any((c) => c.isNotEmpty)) {
-        issues.add(RowIssue(
-          line: lineNumber,
-          code: ImportIssueCode.tooManyColumns,
-          message: '该行有超过 2 列，已只保留前两列（单词 / 释义）。',
-          severity: IssueSeverity.warning,
-          raw: raw,
-        ));
+        issues.add(
+          RowIssue(
+            line: lineNumber,
+            code: ImportIssueCode.tooManyColumns,
+            message: '该行有超过 2 列，已只保留前两列（单词 / 释义）。',
+            severity: IssueSeverity.warning,
+            raw: raw,
+          ),
+        );
       }
 
-      rows.add(RawTableRow(
-        line: lineNumber,
-        cells: cleaned.length > 2 ? cleaned.sublist(0, 2) : cleaned,
-        raw: raw,
-      ));
+      rows.add(
+        RawTableRow(
+          line: lineNumber,
+          cells: cleaned.length > 2 ? cleaned.sublist(0, 2) : cleaned,
+          raw: raw,
+        ),
+      );
     }
 
     return ParsedTable(
@@ -104,7 +127,10 @@ class TextTableParser {
     }
     // 第二列也必须是「释义」类表头或空，才认定是表头。
     final second = cells[1].trim().toLowerCase();
-    return second.isEmpty || second == '释义' || second == 'definition' || second == 'meaning';
+    return second.isEmpty ||
+        second == '释义' ||
+        second == 'definition' ||
+        second == 'meaning';
   }
 
   static ImportDelimiter _detectDelimiter(List<String> lines) {
