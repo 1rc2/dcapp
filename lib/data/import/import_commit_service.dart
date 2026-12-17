@@ -41,6 +41,19 @@ class ImportCommitService {
     }
 
     final db = await _database.database;
+    final bookRows = await db.query(
+      'word_book',
+      columns: ['source_book_id'],
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [wordBookId],
+      limit: 1,
+    );
+    if (bookRows.isEmpty) {
+      throw const ValidationFailure('词书不存在或已删除。');
+    }
+    if (bookRows.first['source_book_id'] != null) {
+      throw const ValidationFailure('官方词书是只读的，不能追加导入。想改内容请导出后导入成自己的词书。');
+    }
     final sessionId = _ids.next();
     final now = _clock.now();
     final expectedDefinitions =

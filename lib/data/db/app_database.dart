@@ -9,12 +9,12 @@ import 'migrations/migrations.g.dart';
 
 /// 数据库入口。全 App 只保留一个连接，写操作串行化，避免 SQLite 锁竞争。
 ///
-/// 版本策略（v1 未发布，v4 为运行时基线）：
-///   * 库不存在 → 只执行 v4 基线建库（[MigrationRunner.create]）；
-///   * user_version == 4 → 正常打开；
-///   * user_version > 4 → 提示升级 App，不降级、不猜结构；
+/// 版本策略（v1 未发布，v5 为当前运行时结构）：
+///   * 库不存在 → 只执行当前基线建库（[MigrationRunner.create]）；
+///   * user_version == 5 → 正常打开；
+///   * user_version > 5 → 提示升级 App，不降级、不猜结构；
 ///   * user_version < 4 → 开发期手造库，提示卸载重装，不提供迁移；
-///   * 仅未来 v5+ 升级前备份主库（含 -wal / -shm），保留最近两份。
+///   * v4 → v5 增量升级（补官方词书列），升级前备份主库（含 -wal / -shm），保留最近两份。
 class AppDatabase {
   AppDatabase({
     this.databaseName = 'wordbook.db',

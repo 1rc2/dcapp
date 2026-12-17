@@ -23,13 +23,13 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('全新安装：直接执行 v4 基线，10 张表、无历史遗留列', () async {
+  test('全新安装：直接执行当前基线，10 张表、无历史遗留列', () async {
     final path = dbPath('fresh.db');
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 4);
-    expect(schemaVersion, 4);
+    expect(await db.getVersion(), 5);
+    expect(schemaVersion, 5);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -65,6 +65,10 @@ void main() {
     expect(providerColumns, contains('key_ref'));
     expect(providerColumns, isNot(contains('api_key')));
 
+    final bookColumns =
+        (await db.rawQuery('PRAGMA table_info(word_book)')).map((r) => r['name']).toSet();
+    expect(bookColumns, containsAll(['source_book_id', 'state']));
+
     // 不再使用版本戳文件，版本以 PRAGMA user_version 为准
     expect(await File('$path.schema').exists(), isFalse);
     expect(await Directory(p.join(dir.path, 'backups')).exists(), isFalse);
@@ -88,7 +92,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 4);
+    expect(await reopened.getVersion(), 5);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'book_a'"),
@@ -99,12 +103,12 @@ void main() {
     await second.close();
   });
 
-  test('空文件按新装处理：建出 v4 基线', () async {
+  test('空文件按新装处理：建出当前基线', () async {
     final path = dbPath('empty.db');
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 4);
+    expect(await db.getVersion(), 5);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='word_item'"),
@@ -145,7 +149,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 4);
+    expect(await restored.getVersion(), 5);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'keep_me'"),
@@ -221,7 +225,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 5');
+    await raw.execute('PRAGMA user_version = 6');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -230,8 +234,47 @@ void main() {
       appDb.database,
       throwsA(isA<DatabaseFailure>()
           .having((e) => e.message, 'message', contains('升级 App'))
-          .having((e) => e.message, 'message', contains('v5'))),
+          .having((e) => e.message, 'message', contains('v6'))),
     );
+  });
+
+  test('v4 库增量升级到 v5：补官方词书列，旧数据保留', () async {
+    final path = dbPath('upgrade_v4.db');
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
+    await raw.execute('''CREATE TABLE word_book (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      daily_new_limit INTEGER NOT NULL DEFAULT 20,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      deleted_at INTEGER
+    )''');
+    await raw.execute(
+      'CREATE TABLE word_item (id TEXT PRIMARY KEY, word_key TEXT NOT NULL, '
+      'word_book_id TEXT, deleted_at INTEGER)',
+    );
+    await raw.execute('CREATE TABLE word_definition (word_item_id TEXT)');
+    await raw.insert('word_book', {
+      'id': 'old_book',
+      'name': '升级前词书',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await raw.execute('PRAGMA user_version = 4');
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    expect(await db.getVersion(), 5);
+    final row = (await db.query('word_book', where: 'id = ?', whereArgs: ['old_book'])).first;
+    expect(row['name'], '升级前词书');
+    expect(row['source_book_id'], isNull);
+    expect(row['state'], 'active');
+    await appDb.close();
   });
 
   test('完整性检查可主动调用', () async {

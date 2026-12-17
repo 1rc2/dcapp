@@ -143,6 +143,7 @@ class SqliteWordItemRepository implements WordItemRepository {
       throw const ValidationFailure('释义不能为空。', field: 'definition');
     }
     final db = await _database.database;
+    await _ensureEditable(db, wordItemId);
     final now = _clock.now().millisecondsSinceEpoch;
     try {
       await db.transaction((txn) async {
@@ -177,6 +178,7 @@ class SqliteWordItemRepository implements WordItemRepository {
       throw const ValidationFailure('释义不能为空。', field: 'definition');
     }
     final db = await _database.database;
+    await _ensureEditable(db, wordItemId);
     final now = _clock.now().millisecondsSinceEpoch;
     try {
       await db.transaction((txn) async {
@@ -229,6 +231,7 @@ class SqliteWordItemRepository implements WordItemRepository {
         limit: 1,
       );
       if (rows.isEmpty) return;
+      await _ensureEditable(txn, rows.first['word_item_id'] as String);
       await txn.update(
         'word_definition',
         {'deleted_at': now, 'updated_at': now},
@@ -302,6 +305,20 @@ class SqliteWordItemRepository implements WordItemRepository {
         whereArgs: [wordItemId],
       );
     });
+  }
+
+  /// 官方词书只读：禁止改释义/补释义/删释义（05 文档 §2.3）。
+  static Future<void> _ensureEditable(DatabaseExecutor db, String wordItemId) async {
+    final rows = await db.rawQuery(
+      '''SELECT b.source_book_id
+         FROM word_item i
+         JOIN word_book b ON b.id = i.word_book_id
+         WHERE i.id = ? LIMIT 1''',
+      [wordItemId],
+    );
+    if (rows.isNotEmpty && rows.first['source_book_id'] != null) {
+      throw const ValidationFailure('官方词书不能修改。想改释义可以导出后导入成自己的词书。');
+    }
   }
 
   /// 一次性带出整页释义，避免 N+1（08 文档 findById 约定）。

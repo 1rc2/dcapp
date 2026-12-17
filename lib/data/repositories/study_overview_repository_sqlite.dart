@@ -28,8 +28,10 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     final nowMillis = now.millisecondsSinceEpoch;
 
     final books = await db.rawQuery(
-      '''SELECT id, name, description, daily_new_limit, sort_order, created_at, updated_at, deleted_at
-         FROM word_book WHERE deleted_at IS NULL
+      '''SELECT id, name, description, source_book_id, daily_new_limit, sort_order, state,
+                created_at, updated_at, deleted_at
+         FROM word_book
+         WHERE deleted_at IS NULL AND state = 'active'
          ORDER BY sort_order ASC, updated_at DESC''',
     );
     if (books.isEmpty) return const [];
@@ -92,8 +94,10 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
           id: id,
           name: row['name'] as String,
           description: row['description'] as String?,
+          sourceBookId: row['source_book_id'] as String?,
           dailyNewLimit: _int(row['daily_new_limit'], fallback: 20),
           sortOrder: _int(row['sort_order']),
+          state: BookState.fromDb(row['state'] as String?),
           createdAt: DateTime.fromMillisecondsSinceEpoch(_int(row['created_at'])),
           updatedAt: DateTime.fromMillisecondsSinceEpoch(_int(row['updated_at'])),
         ),

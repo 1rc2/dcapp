@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/dict/local_dictionary_repository.dart';
 import '../../domain/entities/word_definition.dart';
+import '../../domain/library/official_library.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../../core/settings_keys.dart';
 import '../../core/startup_trace.dart';
@@ -27,6 +28,13 @@ final booksOverviewProvider = FutureProvider.autoDispose<List<BookOverview>>((
 ) async {
   final repository = ref.watch(studyOverviewRepositoryProvider);
   return repository.bookOverviews(now: ref.watch(clockProvider).now());
+});
+
+/// 词书库：六本官方词书的计划状态、进度与重叠提示。
+final officialBookCardsProvider =
+    FutureProvider.autoDispose<List<OfficialBookSummary>>((ref) async {
+  final repository = await ref.watch(officialBookRepositoryProvider.future);
+  return repository.list();
 });
 
 final bookOverviewProvider = FutureProvider.autoDispose

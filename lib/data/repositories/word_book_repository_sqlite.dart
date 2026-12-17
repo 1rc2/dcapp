@@ -20,7 +20,8 @@ class SqliteWordBookRepository implements WordBookRepository {
   final Clock _clock;
 
   static const String _columns =
-      'id, name, description, daily_new_limit, sort_order, created_at, updated_at, deleted_at';
+      'id, name, description, source_book_id, daily_new_limit, sort_order, state, '
+      'created_at, updated_at, deleted_at';
 
   @override
   Future<List<WordBook>> listBooks({bool includeDeleted = false}) async {
@@ -75,8 +76,10 @@ class SqliteWordBookRepository implements WordBookRepository {
       'id': book.id,
       'name': book.name,
       'description': book.description,
+      'source_book_id': null,
       'daily_new_limit': book.dailyNewLimit,
       'sort_order': 0,
+      'state': BookState.active.dbValue,
       'created_at': now.millisecondsSinceEpoch,
       'updated_at': now.millisecondsSinceEpoch,
       'deleted_at': null,
@@ -91,6 +94,19 @@ class SqliteWordBookRepository implements WordBookRepository {
       throw const ValidationFailure('词书名称不能为空。', field: 'name');
     }
     final db = await _database.database;
+    final rows = await db.query(
+      'word_book',
+      columns: ['source_book_id'],
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      throw const ValidationFailure('词书不存在或已删除。');
+    }
+    if (rows.first['source_book_id'] != null) {
+      throw const ValidationFailure('官方词书是只读的，不能改名。');
+    }
     final affected = await db.update(
       'word_book',
       {'name': trimmed, 'updated_at': _clock.now().millisecondsSinceEpoch},
@@ -105,6 +121,17 @@ class SqliteWordBookRepository implements WordBookRepository {
   @override
   Future<void> softDelete(String id) async {
     final db = await _database.database;
+    final rows = await db.query(
+      'word_book',
+      columns: ['source_book_id', 'state'],
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    if (rows.first['source_book_id'] != null && rows.first['state'] != 'removed') {
+      throw const ValidationFailure('官方词书请先移出计划，再删除。');
+    }
     final now = _clock.now().millisecondsSinceEpoch;
     await db.update(
       'word_book',
@@ -144,8 +171,10 @@ class SqliteWordBookRepository implements WordBookRepository {
       id: row['id'] as String,
       name: row['name'] as String,
       description: row['description'] as String?,
+      sourceBookId: row['source_book_id'] as String?,
       dailyNewLimit: (row['daily_new_limit'] as num?)?.toInt() ?? 20,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
+      state: BookState.fromDb(row['state'] as String?),
       createdAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num?)?.toInt() ?? 0),
       updatedAt: DateTime.fromMillisecondsSinceEpoch((row['updated_at'] as num?)?.toInt() ?? 0),
       deletedAt: row['deleted_at'] == null

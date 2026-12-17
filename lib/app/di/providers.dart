@@ -8,6 +8,7 @@ import '../../data/dict/local_dictionary_repository.dart';
 import '../../data/export/file_word_export_service.dart';
 import '../../data/import/import_commit_service.dart';
 import '../../data/import/import_pipeline.dart';
+import '../../data/library/official_book_repository_sqlite.dart';
 import '../../data/repositories/book_word_index.dart';
 import '../../data/repositories/review_commit_service.dart';
 import '../../data/repositories/review_repository_sqlite.dart';
@@ -15,10 +16,13 @@ import '../../data/repositories/settings_repository_sqlite.dart';
 import '../../data/repositories/study_overview_repository_sqlite.dart';
 import '../../data/repositories/word_book_repository_sqlite.dart';
 import '../../data/repositories/word_item_repository_sqlite.dart';
+import '../../data/search/sqlite_search_repository.dart';
 import '../../domain/import/import_ports.dart';
+import '../../domain/library/official_library.dart';
 import '../../domain/repositories/export_port.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/repositories/study_overview.dart';
+import '../../domain/search/search.dart';
 import '../../domain/study/review_committer.dart';
 import '../../platform/secure/key_store.dart';
 import '../../platform/tts/speech_service.dart';
@@ -122,5 +126,27 @@ final importPipelineProvider = FutureProvider<ImportPipeline>((ref) async {
   return ImportPipeline(
     dictionary: dictionary,
     bookIndex: ref.watch(bookWordIndexProvider),
+  );
+});
+
+/// 词书库：官方词书模板 + 加入/移出计划。
+final officialBookRepositoryProvider = FutureProvider<OfficialBookRepository>((ref) async {
+  final dictionary = await ref.watch(dictionaryRepositoryProvider.future);
+  return SqliteOfficialBookRepository(
+    database: ref.watch(appDatabaseProvider),
+    dictionary: dictionary,
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+/// 搜索：官方词库 + 我的词书两路召回。
+final searchRepositoryProvider = FutureProvider<SearchRepository>((ref) async {
+  final dictionary = await ref.watch(dictionaryRepositoryProvider.future);
+  return SqliteSearchRepository(
+    database: ref.watch(appDatabaseProvider),
+    dictionary: dictionary,
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
   );
 });

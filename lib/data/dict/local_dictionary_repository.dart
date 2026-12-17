@@ -9,8 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../domain/import/import_ports.dart';
 
 /// 内置词库的元信息（来自 asset 内的 meta 表）。
-class DictionaryMeta {
-  const DictionaryMeta({
+class DictionaryMeta {  const DictionaryMeta({
     required this.schemaVersion,
     required this.dictVersion,
     required this.wordCount,
@@ -29,6 +28,59 @@ class DictionaryMeta {
   final String? notice;
 }
 
+/// 词库中的一条词条。官方词书只读展示与「加入计划」时使用。
+class DictionaryEntry {
+  const DictionaryEntry({
+    required this.wordKey,
+    required this.word,
+    this.wordNorm,
+    this.phonetic,
+    this.definitions = const [],
+    this.freqRank,
+  });
+
+  final String wordKey;
+  final String word;
+
+  /// 去掉空格/连字符的小写键（`ice cream` = `icecream`），搜索归一化用。
+  final String? wordNorm;
+  final String? phonetic;
+  final List<String> definitions;
+  final int? freqRank;
+
+  String get joinedDefinition => definitions.join('；');
+}
+
+/// 官方词书模板（来自 dict 资产的 official_book 表）。
+class OfficialBookInfo {
+  const OfficialBookInfo({
+    required this.id,
+    required this.title,
+    required this.tagRule,
+    required this.sortOrder,
+    required this.wordCount,
+    this.license = 'MIT',
+    this.source = 'ECDICT',
+  });
+
+  final String id;
+  final String title;
+  final String tagRule;
+  final int sortOrder;
+  final int wordCount;
+  final String license;
+  final String source;
+}
+
+/// 某个单词属于哪本官方词书（搜索结果 chips 用）。
+class OfficialBookRef {
+  const OfficialBookRef({required this.id, required this.title, required this.sortOrder});
+
+  final String id;
+  final String title;
+  final int sortOrder;
+}
+
 /// 本地内置词库：独立只读 SQLite（asset），首次启动复制到应用目录。
 ///
 /// 为什么不用主库表：词库可整体替换、体积大、与用户数据无关，放在主库会
@@ -39,8 +91,8 @@ class DictionaryMeta {
 class LocalDictionaryRepository implements LocalDictionaryPort {
   LocalDictionaryRepository({
     required this.directoryPath,
-    this.assetPath = 'assets/dict/dict_v1.db',
-    this.databaseName = 'dict_v1.db',
+    this.assetPath = 'assets/dict/dict_v2.db',
+    this.databaseName = 'dict_v2.db',
     DatabaseFactory? factory,
     Future<Uint8List> Function(String assetPath)? assetLoader,
   })  : _factory = factory,
@@ -89,6 +141,11 @@ class LocalDictionaryRepository implements LocalDictionaryPort {
     final temp = File('$databasePath.tmp');
     await temp.writeAsBytes(bytes, flush: true);
     await temp.rename(databasePath);
+    // v1 词库没有 word_norm / official_book 表，升级后清掉残留文件。
+    if (databaseName != 'dict_v1.db') {
+      final legacy = File(p.join(directoryPath, 'dict_v1.db'));
+      if (await legacy.exists()) await legacy.delete();
+    }
   }
 
   @override
@@ -161,6 +218,175 @@ class LocalDictionaryRepository implements LocalDictionaryPort {
     }
     return null;
   }
+
+  /// 六本官方词书的模板信息（固定顺序）。
+  Future<List<OfficialBookInfo>> officialBooks() async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT id, title, tag_rule, sort_order, word_count, license, source '
+      'FROM official_book ORDER BY sort_order ASC',
+    );
+    return rows
+        .map((row) => OfficialBookInfo(
+              id: row['id'] as String,
+              title: row['title'] as String,
+              tagRule: row['tag_rule'] as String? ?? '',
+              sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
+              wordCount: (row['word_count'] as num?)?.toInt() ?? 0,
+              license: row['license'] as String? ?? 'MIT',
+              source: row['source'] as String? ?? 'ECDICT',
+            ))
+        .toList(growable: false);
+  }
+
+  /// 某本官方词书的全部词条，按入库时的词频顺序返回。
+  Future<List<DictionaryEntry>> officialBookEntries(String bookId) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      '''SELECT e.word_key, e.word, e.word_norm, e.phonetic, e.defs_json, e.freq_rank
+         FROM official_book_entry obe
+         JOIN entry e ON e.word_key = obe.word_key
+         WHERE obe.book_id = ?
+         ORDER BY obe.seq ASC''',
+      [bookId],
+    );
+    return rows.map(_entryFromRow).toList(growable: false);
+  }
+
+  Future<DictionaryEntry?> entryByKey(String wordKey) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT word_key, word, word_norm, phonetic, defs_json, freq_rank FROM entry WHERE word_key = ? LIMIT 1',
+      [wordKey],
+    );
+    return rows.isEmpty ? null : _entryFromRow(rows.first);
+  }
+
+  /// 搜索词条：英文完全 / 前缀 / 包含 + 中文释义包含。
+  ///
+  /// 匹配层级在领域层计算，这里只负责召回候选并限制数量。
+  Future<List<DictionaryEntry>> searchEntries({
+    required String wordKey,
+    required String compact,
+    int limit = 500,
+    String? bookId,
+    bool searchDefinitions = true,
+  }) async {
+    final db = await _db;
+    final keyPrefix = '${_escapeLike(wordKey)}%';
+    final compactPrefix = '${_escapeLike(compact)}%';
+    final keyContains = '%${_escapeLike(wordKey)}%';
+    final compactContains = '%${_escapeLike(compact)}%';
+    final definitionContains = '%${_escapeLike(wordKey)}%';
+    final definitionClause = searchDefinitions ? "OR e.defs_json LIKE ? ESCAPE '\\'" : '';
+
+    final join = bookId == null
+        ? ''
+        : 'JOIN official_book_entry obe ON obe.word_key = e.word_key AND obe.book_id = ?';
+    final args = <Object?>[
+      ?bookId,
+      wordKey,
+      compact,
+      compactPrefix,
+      keyPrefix,
+      compactContains,
+      keyContains,
+      if (searchDefinitions) definitionContains,
+      limit,
+    ];
+    final rows = await db.rawQuery(
+      '''SELECT e.word_key, e.word, e.word_norm, e.phonetic, e.defs_json, e.freq_rank
+         FROM entry e
+         $join
+         WHERE (e.word_key = ? OR e.word_norm = ?
+            OR e.word_norm LIKE ? ESCAPE '\\' OR e.word_key LIKE ? ESCAPE '\\'
+            OR e.word_norm LIKE ? ESCAPE '\\' OR e.word_key LIKE ? ESCAPE '\\'
+            $definitionClause)
+         ORDER BY (e.freq_rank IS NULL), e.freq_rank ASC, e.word_key ASC
+         LIMIT ?''',
+      args,
+    );
+    return rows.map(_entryFromRow).toList(growable: false);
+  }
+
+  /// 批量查「这些词分别属于哪些官方词书」。
+  Future<Map<String, List<OfficialBookRef>>> officialBooksForKeys(
+    Iterable<String> wordKeys,
+  ) async {
+    final unique = wordKeys.toSet().toList(growable: false);
+    if (unique.isEmpty) return const {};
+    final db = await _db;
+    final result = <String, List<OfficialBookRef>>{};
+    const chunkSize = 400;
+    for (var start = 0; start < unique.length; start += chunkSize) {
+      final end = (start + chunkSize < unique.length) ? start + chunkSize : unique.length;
+      final chunk = unique.sublist(start, end);
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.rawQuery(
+        '''SELECT obe.word_key, ob.id, ob.title, ob.sort_order
+           FROM official_book_entry obe
+           JOIN official_book ob ON ob.id = obe.book_id
+           WHERE obe.word_key IN ($placeholders)
+           ORDER BY ob.sort_order ASC''',
+        chunk,
+      );
+      for (final row in rows) {
+        result
+            .putIfAbsent(row['word_key'] as String, () => [])
+            .add(OfficialBookRef(
+              id: row['id'] as String,
+              title: row['title'] as String,
+              sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
+            ));
+      }
+    }
+    return result;
+  }
+
+  /// 近似候选：只按前缀召回少量词，由领域层算编辑距离。
+  Future<List<DictionaryEntry>> suggestCandidates(String prefix, {int limit = 120}) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      '''SELECT word_key, word, word_norm, phonetic, defs_json, freq_rank
+         FROM entry
+         WHERE word_key LIKE ? ESCAPE '\\'
+         ORDER BY (freq_rank IS NULL), freq_rank ASC, word_key ASC
+         LIMIT ?''',
+      ['${_escapeLike(prefix)}%', limit],
+    );
+    return rows.map(_entryFromRow).toList(growable: false);
+  }
+
+  static DictionaryEntry _entryFromRow(Map<String, Object?> row) {
+    return DictionaryEntry(
+      wordKey: row['word_key'] as String,
+      word: row['word'] as String,
+      wordNorm: row['word_norm'] as String?,
+      phonetic: row['phonetic'] as String?,
+      definitions: _parseDefinitions(row['defs_json'] as String?),
+      freqRank: (row['freq_rank'] as num?)?.toInt(),
+    );
+  }
+
+  static List<String> _parseDefinitions(String? json) {
+    if (json == null) return const [];
+    try {
+      final decoded = jsonDecode(json);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+      }
+      final text = decoded.toString().trim();
+      return text.isEmpty ? const [] : [text];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  static String _escapeLike(String input) =>
+      input.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
 
   Future<void> close() async {
     await _database?.close();

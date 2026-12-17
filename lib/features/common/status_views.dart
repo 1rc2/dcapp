@@ -11,6 +11,8 @@ class EmptyState extends StatelessWidget {
     this.onPrimary,
     this.secondaryLabel,
     this.onSecondary,
+    this.tertiaryLabel,
+    this.onTertiary,
   });
 
   final IconData icon;
@@ -20,6 +22,8 @@ class EmptyState extends StatelessWidget {
   final VoidCallback? onPrimary;
   final String? secondaryLabel;
   final VoidCallback? onSecondary;
+  final String? tertiaryLabel;
+  final VoidCallback? onTertiary;
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +58,10 @@ class EmptyState extends StatelessWidget {
             if (onSecondary != null) ...[
               const SizedBox(height: 8),
               TextButton(onPressed: onSecondary, child: Text(secondaryLabel ?? '取消')),
+            ],
+            if (onTertiary != null) ...[
+              const SizedBox(height: 4),
+              TextButton(onPressed: onTertiary, child: Text(tertiaryLabel ?? '取消')),
             ],
           ],
         ),
@@ -191,13 +199,18 @@ enum NoticeSeverity { warning, error, info }
 
 /// 列表骨架：只在内容未就绪时短暂出现。
 class ListSkeleton extends StatelessWidget {
-  const ListSkeleton({super.key, this.count = 3});
+  const ListSkeleton({super.key, this.count = 3, this.embedded = false});
 
   final int count;
+
+  /// true = 嵌在另一个可滚动列表里，不能自己再撑开一个 viewport。
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     return ListView.separated(
+      shrinkWrap: embedded,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
       padding: const EdgeInsets.all(16),
       itemCount: count,
       separatorBuilder: (_, _) => const SizedBox(height: 12),

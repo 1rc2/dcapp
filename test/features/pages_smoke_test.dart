@@ -4,11 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wordbook/app/di/feature_providers.dart';
 import 'package:wordbook/core/failure.dart';
 import 'package:wordbook/domain/entities/word_book.dart';
+import 'package:wordbook/domain/library/official_library.dart';
 import 'package:wordbook/domain/repositories/repositories.dart';
 import 'package:wordbook/domain/repositories/study_overview.dart';
 import 'package:wordbook/features/bootstrap/database_error_page.dart';
 import 'package:wordbook/features/books/books_page.dart';
 import 'package:wordbook/features/common/app_theme.dart';
+import 'package:wordbook/features/library/book_library_page.dart';
 import 'package:wordbook/features/stats/stats_page.dart';
 
 void main() {
@@ -24,8 +26,55 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('还没有词书'), findsOneWidget);
     expect(find.text('导入词书'), findsOneWidget);
+    expect(find.text('从词书库添加'), findsOneWidget);
     expect(find.text('新建空白词书'), findsOneWidget);
     expect(find.textContaining('不需要联网，也不需要 AI'), findsOneWidget);
+  });
+
+  testWidgets('词书库：三态卡片与重叠提示可见', (tester) async {
+    final cards = [
+      const OfficialBookSummary(
+        id: 'official_cet4',
+        title: '四级核心',
+        tagRule: 'cet4',
+        sortOrder: 1,
+        wordCount: 3849,
+        license: 'MIT',
+        source: 'ECDICT',
+        status: OfficialBookStatus.notAdded,
+      ),
+      const OfficialBookSummary(
+        id: 'official_cet6',
+        title: '六级核心',
+        tagRule: 'cet6',
+        sortOrder: 2,
+        wordCount: 5407,
+        license: 'MIT',
+        source: 'ECDICT',
+        status: OfficialBookStatus.removed,
+        userBookId: 'b6',
+        learned: 120,
+      ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          officialBookCardsProvider.overrideWith((ref) async => cards),
+          booksOverviewProvider.overrideWith((ref) async => const <BookOverview>[]),
+        ],
+        child: MaterialApp(theme: AppTheme.light(), home: const BookLibraryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('四级核心'), findsOneWidget);
+    expect(find.text('六级核心'), findsOneWidget);
+    expect(find.text('未添加'), findsOneWidget);
+    expect(find.text('已移除·进度保留'), findsOneWidget);
+    expect(find.text('加入计划'), findsOneWidget);
+    expect(find.text('重新加入'), findsOneWidget);
+    expect(find.textContaining('ECDICT'), findsWidgets);
+    expect(find.text('我的词书'), findsOneWidget);
   });
 
   testWidgets('统计总览：四项指标与 7 天数据可见', (tester) async {

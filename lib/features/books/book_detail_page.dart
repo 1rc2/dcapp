@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -36,11 +34,16 @@ class BookDetailPage extends ConsumerWidget {
           if (overview.asData?.value != null)
             PopupMenuButton<String>(
               onSelected: (value) => _onMenu(context, ref, overview.value!, value),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'rename', child: Text('重命名')),
-                PopupMenuItem(value: 'export', child: Text('导出 TXT')),
-                PopupMenuItem(value: 'delete', child: Text('删除词书')),
-              ],
+              itemBuilder: (_) => overview.value!.book.isOfficial
+                  ? const [
+                      PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                      PopupMenuItem(value: 'remove', child: Text('移出计划')),
+                    ]
+                  : const [
+                      PopupMenuItem(value: 'rename', child: Text('重命名')),
+                      PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                      PopupMenuItem(value: 'delete', child: Text('删除词书')),
+                    ],
             ),
         ],
       ),
@@ -62,7 +65,14 @@ class BookDetailPage extends ConsumerWidget {
           return Column(
             children: [
               _Header(overview: data),
-              Expanded(child: _WordList(bookId: bookId, initialFilter: initialFilter)),
+              Expanded(
+                child: _WordList(
+                  bookId: bookId,
+                  bookName: data.book.name,
+                  readOnly: data.book.isOfficial,
+                  initialFilter: initialFilter,
+                ),
+              ),
             ],
           );
         },
@@ -105,6 +115,28 @@ class BookDetailPage extends ConsumerWidget {
           if (context.mounted) showToast(context, '已导出到「${outcome.fileName}」');
         } on Object catch (error) {
           if (context.mounted) showToast(context, '导出失败：$error');
+        }
+      case 'remove':
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('移出《${overview.book.name}》？'),
+            content: const Text('移出后今日任务里不再出现这本词书，学习进度会保留，重新添加可继续。'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('移出')),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+        final repository = await ref.read(officialBookRepositoryProvider.future);
+        await repository.removeFromPlan(bookId);
+        ref.invalidate(booksOverviewProvider);
+        ref.invalidate(officialBookCardsProvider);
+        ref.invalidate(studySummaryProvider);
+        if (context.mounted) {
+          context.go('/books');
+          showToast(context, '已移出《${overview.book.name}》，进度已保留');
         }
       case 'delete':
         final confirmed = await showDialog<bool>(
@@ -176,6 +208,30 @@ class _Header extends ConsumerWidget {
                 ),
               ),
             ),
+          if (overview.book.isOfficial)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '官方 · 只读',
+                      style: TextStyle(fontSize: 10, color: scheme.onSecondaryContainer),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'ECDICT · MIT',
+                    style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
           const SizedBox(height: 12),
           Row(
             children: [
@@ -186,12 +242,14 @@ class _Header extends ConsumerWidget {
                   label: const Text('开始学习'),
                 ),
               ),
-              const SizedBox(width: 10),
-              OutlinedButton.icon(
-                onPressed: () => context.push('/import/${overview.book.id}'),
-                icon: const Icon(Icons.add),
-                label: const Text('导入单词'),
-              ),
+              if (!overview.book.isOfficial) ...[
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: () => context.push('/import/${overview.book.id}'),
+                  icon: const Icon(Icons.add),
+                  label: const Text('导入单词'),
+                ),
+              ],
             ],
           ),
           if (overview.stats.total == 0)
@@ -250,9 +308,16 @@ class _Header extends ConsumerWidget {
 }
 
 class _WordList extends ConsumerStatefulWidget {
-  const _WordList({required this.bookId, required this.initialFilter});
+  const _WordList({
+    required this.bookId,
+    required this.bookName,
+    required this.readOnly,
+    required this.initialFilter,
+  });
 
   final String bookId;
+  final String bookName;
+  final bool readOnly;
   final DefinitionFilter initialFilter;
 
   @override
@@ -262,9 +327,7 @@ class _WordList extends ConsumerStatefulWidget {
 class _WordListState extends ConsumerState<_WordList> {
   static const _pageSize = 50;
   final _scroll = ScrollController();
-  final _search = TextEditingController();
   final _items = <WordItem>[];
-  Timer? _debounce;
   DefinitionFilter _filter = DefinitionFilter.all;
   bool _loading = false;
   bool _initialLoading = true;
@@ -281,9 +344,7 @@ class _WordListState extends ConsumerState<_WordList> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
     _scroll.dispose();
-    _search.dispose();
     super.dispose();
   }
 
@@ -305,7 +366,6 @@ class _WordListState extends ConsumerState<_WordList> {
             widget.bookId,
             limit: _pageSize,
             offset: reset ? 0 : _items.length,
-            keyword: _search.text,
             filter: _filter,
           );
       if (!mounted) return;
@@ -327,12 +387,50 @@ class _WordListState extends ConsumerState<_WordList> {
     }
   }
 
-  void _onSearch(String _) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), () => _load(reset: true));
-  }
-
   Future<void> _edit(WordItem item) async {
+    if (widget.readOnly) {
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.word,
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                if (item.phonetic != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      '/${item.phonetic}/',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                DefinitionStack(
+                  item: item,
+                  boldMode: ref.watch(appSettingsProvider).asData?.value.boldMode ?? BoldMode.source,
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  '官方词书不能修改。想改释义可以导出后导入成自己的词书。',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return;
+    }
     final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -354,41 +452,45 @@ class _WordListState extends ConsumerState<_WordList> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
           child: TextField(
-            controller: _search,
-            onChanged: _onSearch,
+            readOnly: true,
+            onTap: () => context.push(
+              '/search?bookId=${Uri.encodeComponent(widget.bookId)}'
+              '&title=${Uri.encodeQueryComponent(widget.bookName)}',
+            ),
             decoration: const InputDecoration(
-              hintText: '搜索单词',
+              hintText: '搜索单词或中文释义',
               prefixIcon: Icon(Icons.search),
               isDense: true,
             ),
           ),
         ),
-        SizedBox(
-          height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              for (final filter in const [
-                (DefinitionFilter.all, '全部'),
-                (DefinitionFilter.userImport, '我导入'),
-                (DefinitionFilter.localDict, '词库'),
-                (DefinitionFilter.missing, '缺失'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(filter.$2),
-                    selected: _filter == filter.$1,
-                    onSelected: (_) {
-                      setState(() => _filter = filter.$1);
-                      _load(reset: true);
-                    },
+        if (!widget.readOnly)
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                for (final filter in const [
+                  (DefinitionFilter.all, '全部'),
+                  (DefinitionFilter.userImport, '我导入'),
+                  (DefinitionFilter.localDict, '词库'),
+                  (DefinitionFilter.missing, '缺失'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(filter.$2),
+                      selected: _filter == filter.$1,
+                      onSelected: (_) {
+                        setState(() => _filter = filter.$1);
+                        _load(reset: true);
+                      },
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.all(8),
@@ -400,10 +502,12 @@ class _WordListState extends ConsumerState<_WordList> {
               : _items.isEmpty
                   ? EmptyState(
                       icon: Icons.search_off,
-                      title: _search.text.isEmpty ? '没有符合条件的单词' : '没有找到「${_search.text}」',
-                      message: '换个筛选条件，或去导入更多单词。',
-                      primaryLabel: '导入单词',
-                      onPrimary: () => context.push('/import/${widget.bookId}'),
+                      title: '没有符合条件的单词',
+                      message: widget.readOnly
+                          ? '官方词书按词频排序，可以点上方搜索框查找。'
+                          : '换个筛选条件，或去导入更多单词。',
+                      primaryLabel: widget.readOnly ? null : '导入单词',
+                      onPrimary: widget.readOnly ? null : () => context.push('/import/${widget.bookId}'),
                     )
                   : ListView.separated(
                       controller: _scroll,

@@ -8,14 +8,16 @@
 许可（License）: MIT
 
 本地修改说明（Modifications）:
-  1. 仅保留 bnc/frq 排名靠前的 20000 个常用词条；
-  2. 字段裁剪为 word_key / word / phonetic / defs_json / license，
+  1. 词库 = 词频前 20000 个常用词 ∪ 四级/六级/考研/托福/雅思标签词条（去重后 21763 条）；
+  2. 六本官方词书：四级 3849 / 六级 5407 / 考研 4801 / 托福 6974 / 雅思 5040 /
+     高频核心 5000（按词频取前 5000），每本按词频升序、书内去重；
+  3. 字段裁剪为 word_key / word / word_norm / phonetic / defs_json / freq_rank / license，
      不含英文释义、例句、词形变化、音频；
-  3. 中文释义按 ECDICT 的字面 \n 拆成 JSON 数组，丢弃 [网络] 行；
-  4. word_key 做全角转半角、去零宽字符、合并空白并小写，与 App 归一化一致。
+  4. 中文释义按 ECDICT 的分行拆成 JSON 数组，丢弃 [网络] 行；
+  5. word_key 做全角转半角、去零宽字符、合并空白并小写；word_norm 额外去掉空格与连字符。
 
 生成方式：python3 tool/build_local_dict.py --input ecdict.csv \
-          --out app/assets/dict/dict_v1.db --limit 20000 --verify
+          --out app/assets/dict/dict_v2.db --verify
 
 The MIT License (MIT)
 

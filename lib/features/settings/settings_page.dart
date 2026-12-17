@@ -142,8 +142,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   error: (error, stack) =>
                       Text('词库信息读取失败：$error', style: TextStyle(color: scheme.error)),
                   data: (info) => Text(
-                    '开源词库 2 万词子集（MIT）\n'
-                    '版本 ${info.meta?.dictVersion ?? 'v1'} · ${info.wordCount} 词\n'
+                    'ECDICT 开源词库（MIT）· 内置 6 本官方词书\n'
+                    '版本 ${info.meta?.dictVersion ?? 'v2'} · ${info.wordCount} 词\n'
                     '${info.meta?.notice ?? '词库只含单词、音标、中文释义，不含例句与音频。'}',
                   ),
                 ),

@@ -3,9 +3,9 @@ import 'package:sqflite/sqflite.dart';
 import '../../core/failure.dart';
 import 'migrations/migrations.g.dart';
 
-/// 运行时基线版本：v4 的 DDL 就是 `db/schema_current.sql`。
-/// 未来新增 v5 时 schemaVersion 会变成 5，但基线版本仍是 4：
-/// v4 库可以增量升级，v4 以下仍然拒绝。
+/// 运行时基线版本：v4 的 DDL 是 `db/schema_current.sql`（v4 结构）。
+/// v5 起为增量升级：v4 库补 word_book.source_book_id / state 两列。
+/// 未来新增 v6 时 baselineSchemaVersion 仍保持 4，v4 以下仍然拒绝。
 const int baselineSchemaVersion = 4;
 
 /// 开发期旧库的统一提示。

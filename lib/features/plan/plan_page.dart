@@ -103,6 +103,12 @@ class PlanPage extends ConsumerWidget {
                   ),
                 ],
               ),
+              Center(
+                child: TextButton(
+                  onPressed: () => context.push('/library'),
+                  child: const Text('想看更多词书？去词书库'),
+                ),
+              ),
             ],
           );
         },

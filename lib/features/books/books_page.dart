@@ -25,6 +25,16 @@ class BooksPage extends ConsumerWidget {
         title: const Text('我的词书'),
         actions: [
           IconButton(
+            tooltip: '搜索',
+            onPressed: () => context.push('/search'),
+            icon: const Icon(Icons.search),
+          ),
+          IconButton(
+            tooltip: '词书库',
+            onPressed: () => context.push('/library'),
+            icon: const Icon(Icons.library_books_outlined),
+          ),
+          IconButton(
             tooltip: '设置',
             onPressed: () => context.push('/settings'),
             icon: const Icon(Icons.settings_outlined),
@@ -104,11 +114,14 @@ class _BooksBody extends ConsumerWidget {
       return EmptyState(
         icon: Icons.menu_book_outlined,
         title: '还没有词书',
-        message: '把你自己整理的单词表导进来，粘贴、TXT、Excel 都行。不需要联网，也不需要 AI。',
+        message: '把你自己整理的单词表导进来，粘贴、TXT、Excel 都行。'
+            '也可以先从词书库里挑一本现成的。不需要联网，也不需要 AI。',
         primaryLabel: '导入词书',
         onPrimary: () => _importFlow(context, ref),
-        secondaryLabel: '新建空白词书',
-        onSecondary: () => _createBook(context, ref),
+        secondaryLabel: '从词书库添加',
+        onSecondary: () => context.push('/library'),
+        tertiaryLabel: '新建空白词书',
+        onTertiary: () => _createBook(context, ref),
       );
     }
 
@@ -241,13 +254,31 @@ class _BookCard extends ConsumerWidget {
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                     ),
                   ),
+                  if (book.isOfficial)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '官方 · 只读',
+                        style: TextStyle(fontSize: 10, color: scheme.onSecondaryContainer),
+                      ),
+                    ),
                   PopupMenuButton<String>(
                     onSelected: (value) => _onMenu(context, ref, value),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'rename', child: Text('重命名')),
-                      PopupMenuItem(value: 'export', child: Text('导出 TXT')),
-                      PopupMenuItem(value: 'delete', child: Text('删除词书')),
-                    ],
+                    itemBuilder: (_) => book.isOfficial
+                        ? const [
+                            PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                            PopupMenuItem(value: 'remove', child: Text('移出计划')),
+                          ]
+                        : const [
+                            PopupMenuItem(value: 'rename', child: Text('重命名')),
+                            PopupMenuItem(value: 'export', child: Text('导出 TXT')),
+                            PopupMenuItem(value: 'delete', child: Text('删除词书')),
+                          ],
                   ),
                 ],
               ),
@@ -325,6 +356,25 @@ class _BookCard extends ConsumerWidget {
         }
       case 'export':
         await _export(ref, context);
+      case 'remove':
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('移出《${overview.book.name}》？'),
+            content: const Text('移出后今日任务里不再出现这本词书，学习进度会保留，重新添加可继续。'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('移出')),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+        final repository = await ref.read(officialBookRepositoryProvider.future);
+        await repository.removeFromPlan(overview.book.id);
+        ref.invalidate(booksOverviewProvider);
+        ref.invalidate(officialBookCardsProvider);
+        ref.invalidate(studySummaryProvider);
+        if (context.mounted) showToast(context, '已移出《${overview.book.name}》，进度已保留');
       case 'delete':
         final confirmed = await showDialog<bool>(
           context: context,

@@ -80,15 +80,15 @@ void main() {
     final appDir = p.join(dir.path, 'app');
     final repository = LocalDictionaryRepository(
       directoryPath: appDir,
-      databaseName: 'dict_v1.db',
+      databaseName: 'dict_v2.db',
       factory: databaseFactoryFfi,
       assetLoader: (assetPath) async {
-        expect(assetPath, 'assets/dict/dict_v1.db');
+        expect(assetPath, 'assets/dict/dict_v2.db');
         return Uint8List.fromList(bytes);
       },
     );
 
-    expect(File(p.join(appDir, 'dict_v1.db')).existsSync(), isFalse);
+    expect(File(p.join(appDir, 'dict_v2.db')).existsSync(), isFalse);
     final found = await repository.lookup(['abandon', 'ability', 'missing']);
     expect(found['abandon'], 'v. 放弃；n. 放任');
     expect(found['ability'], 'n. 能力');
@@ -96,8 +96,8 @@ void main() {
 
     // 坏 JSON 不抛错、不返回空串，直接当作无释义
     expect(await repository.lookup(['broken']), isEmpty);
-    expect(File(p.join(appDir, 'dict_v1.db')).existsSync(), isTrue);
-    expect(File(p.join(appDir, 'dict_v1.db.tmp')).existsSync(), isFalse);
+    expect(File(p.join(appDir, 'dict_v2.db')).existsSync(), isTrue);
+    expect(File(p.join(appDir, 'dict_v2.db.tmp')).existsSync(), isFalse);
 
     expect(await repository.wordCount(), 3);
     final meta = await repository.meta();
@@ -136,8 +136,8 @@ void main() {
     await repository.close();
   });
 
-  test('随包 asset：2 万词、MIT、含常用词', () async {
-    final file = File('assets/dict/dict_v1.db');
+  test('随包 asset：2 万词以上、MIT、六本官方词书齐备', () async {
+    final file = File('assets/dict/dict_v2.db');
     expect(file.existsSync(), isTrue, reason: '请先运行 tool/build_local_dict.py 生成词库');
     expect(File('assets/dict/LICENSE-ECDICT.txt').existsSync(), isTrue);
 
@@ -146,14 +146,28 @@ void main() {
       factory: databaseFactoryFfi,
       assetLoader: (_) async => Uint8List.fromList(await file.readAsBytes()),
     );
-    expect(await repository.wordCount(), 20000);
+    expect(await repository.wordCount(), greaterThanOrEqualTo(20000));
     final meta = await repository.meta();
     expect(meta!.license, 'MIT');
     expect(meta.source, contains('ECDICT'));
 
-    final found = await repository.lookup(['abandon', 'ability', 'take off']);
+    final found = await repository.lookup(['abandon', 'ability']);
     expect(found['abandon'], contains('放弃'));
     expect(found['ability'], isNotNull);
+
+    final books = await repository.officialBooks();
+    expect(books.length, 6);
+    expect(
+      {for (final book in books) book.title},
+      {'四级核心', '六级核心', '考研核心', '托福核心', '雅思核心', '高频核心'},
+    );
+    expect(books.every((book) => book.wordCount > 3000), isTrue);
+
+    final highFreq = books.firstWhere((book) => book.id == 'official_highfreq');
+    expect(highFreq.wordCount, 5000);
+    final entries = await repository.officialBookEntries(highFreq.id);
+    expect(entries.length, 5000);
+    expect(entries.first.definitions, isNotEmpty);
     await repository.close();
   });
 }

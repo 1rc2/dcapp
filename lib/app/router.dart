@@ -10,10 +10,12 @@ import '../features/import/import_entry_page.dart';
 import '../features/import/import_preview_page.dart';
 import '../features/import/import_result_page.dart';
 import '../features/import/paste_import_page.dart';
+import '../features/library/book_library_page.dart';
 import '../features/plan/plan_page.dart';
 import '../features/quiz/quiz_models.dart';
 import '../features/quiz/quiz_page.dart';
 import '../features/quiz/quiz_summary_page.dart';
+import '../features/search/search_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/stats/stats_page.dart';
 import '../domain/repositories/repositories.dart';
@@ -43,6 +45,14 @@ final routerProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
+      GoRoute(path: '/library', builder: (context, state) => const BookLibraryPage()),
+      GoRoute(
+        path: '/search',
+        builder: (context, state) => SearchPage(
+          bookId: state.uri.queryParameters['bookId'],
+          bookTitle: state.uri.queryParameters['title'],
+        ),
+      ),
       GoRoute(
         path: '/import/:bookId',
         builder: (context, state) => ImportEntryPage(bookId: state.pathParameters['bookId']!),
