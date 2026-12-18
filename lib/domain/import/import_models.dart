@@ -98,11 +98,21 @@ class RawTableRow {
     required this.line,
     required this.cells,
     required this.raw,
+    this.unitIndex = 0,
+    this.unitTitle,
+    this.sectionIndex = 0,
+    this.sectionTitle,
   });
 
   final int line;
   final List<String> cells;
   final String raw;
+
+  /// 0.8：所属单元 / 小节，只影响分组展示，不参与出词顺序（顺序仍看 position）。
+  final int unitIndex;
+  final String? unitTitle;
+  final int sectionIndex;
+  final String? sectionTitle;
 }
 
 /// 语法解析结果（不含业务校验），由 data 层的文本/Excel 解析器产出。
@@ -113,6 +123,7 @@ class ParsedTable {
     required this.issues,
     required this.skippedEmptyRows,
     required this.headerSkipped,
+    this.ignoredLongSeparators = 0,
   });
 
   final ImportDelimiter delimiter;
@@ -120,6 +131,9 @@ class ParsedTable {
   final List<RowIssue> issues;
   final int skippedEmptyRows;
   final bool headerSkipped;
+
+  /// 命中「每词后都跟长线」防误判时被忽略的长分隔线数量，>0 时预览页要提示。
+  final int ignoredLongSeparators;
 }
 
 class DecodedText {
@@ -175,6 +189,10 @@ class PreviewRow {
     this.duplicateInBatch = false,
     this.duplicateInBook = false,
     this.selected = true,
+    this.unitIndex = 0,
+    this.unitTitle,
+    this.sectionIndex = 0,
+    this.sectionTitle,
   });
 
   final int line;
@@ -192,6 +210,12 @@ class PreviewRow {
   final bool duplicateInBatch;
   final bool duplicateInBook;
   final bool selected;
+
+  /// 0.8：导入时的单元 / 小节归属（只用于分组展示）。
+  final int unitIndex;
+  final String? unitTitle;
+  final int sectionIndex;
+  final String? sectionTitle;
 
   bool get hasError => issues.any((i) => i.severity == IssueSeverity.error);
   bool get missingDefinition =>
@@ -220,6 +244,10 @@ class PreviewRow {
       duplicateInBatch: duplicateInBatch ?? this.duplicateInBatch,
       duplicateInBook: duplicateInBook ?? this.duplicateInBook,
       selected: selected ?? this.selected,
+      unitIndex: unitIndex,
+      unitTitle: unitTitle,
+      sectionIndex: sectionIndex,
+      sectionTitle: sectionTitle,
     );
   }
 }
@@ -234,6 +262,8 @@ class ImportStats {
     required this.duplicateInBook,
     required this.errorRows,
     required this.skippedEmptyRows,
+    this.unitCount = 0,
+    this.sectionCount = 0,
   });
 
   final int totalRows;
@@ -245,6 +275,10 @@ class ImportStats {
   final int errorRows;
   final int skippedEmptyRows;
 
+  /// 识别到的单元 / 小节数（按行里实际出现的分组计）。
+  final int unitCount;
+  final int sectionCount;
+
   Map<String, Object?> toJson() => {
     'totalRows': totalRows,
     'importableRows': importableRows,
@@ -254,6 +288,8 @@ class ImportStats {
     'duplicateInBook': duplicateInBook,
     'errorRows': errorRows,
     'skippedEmptyRows': skippedEmptyRows,
+    'unitCount': unitCount,
+    'sectionCount': sectionCount,
   };
 }
 
@@ -267,6 +303,7 @@ class ImportPreview {
     required this.stats,
     required this.fileName,
     required this.headerSkipped,
+    this.ignoredLongSeparators = 0,
   });
 
   final ImportMode mode;
@@ -279,6 +316,9 @@ class ImportPreview {
   final ImportStats stats;
   final String? fileName;
   final bool headerSkipped;
+
+  /// 长线被按「词条分隔」忽略的数量；>0 时预览页明确提示。
+  final int ignoredLongSeparators;
 
   List<PreviewRow> get importableRows =>
       rows.where((r) => r.selected && r.importable).toList(growable: false);
@@ -299,6 +339,7 @@ class ImportPreview {
       stats: stats ?? this.stats,
       fileName: fileName,
       headerSkipped: headerSkipped,
+      ignoredLongSeparators: ignoredLongSeparators,
     );
   }
 }

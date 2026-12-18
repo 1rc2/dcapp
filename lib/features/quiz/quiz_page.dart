@@ -115,6 +115,11 @@ class _QuizPageState extends ConsumerState<QuizPage>
   }
 
   Future<void> _exit() async {
+    // 有没写成功的结算：先补一次，避免用户一退就把这次调度弄丢。
+    if (_controller.hasFailedCommit) {
+      await _controller.retryCommit();
+      if (!mounted) return;
+    }
     if (_controller.answered == 0) {
       Navigator.pop(context);
       return;
@@ -288,9 +293,21 @@ class _QuizPageState extends ConsumerState<QuizPage>
         if (controller.actionError != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              controller.actionError!,
-              style: TextStyle(color: scheme.error, fontSize: 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    controller.actionError!,
+                    style: TextStyle(color: scheme.error, fontSize: 12),
+                  ),
+                ),
+                if (controller.hasFailedCommit)
+                  TextButton(
+                    onPressed: () => unawaited(controller.retryCommit()),
+                    child: const Text('重试提交'),
+                  ),
+              ],
             ),
           ),
         if (showFeedback) ...[

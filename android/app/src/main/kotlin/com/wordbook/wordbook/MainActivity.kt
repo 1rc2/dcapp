@@ -25,10 +25,21 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
 
+    /** 通知点击的目标页：冷启动先存着，等 Dart consume；前台时直接回调。 */
+    private var pendingOpenTarget: String? = null
+    private var channel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        channel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "consumeOpenTarget" -> {
+                    val target = pendingOpenTarget
+                    pendingOpenTarget = null
+                    result.success(target)
+                }
                 "notificationPermission" -> result.success(hasNotificationPermission())
                 "requestNotificationPermission" -> requestNotificationPermission(result)
                 "canScheduleExactAlarms" -> result.success(canScheduleExactAlarms())
@@ -184,12 +195,35 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleOpenIntent(intent)
         // 打开 App 时顺手校正一次：时区/时间被改过或系统清掉闹钟后能恢复。
         ReminderScheduler.rescheduleIfEnabled(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // App 已在前台：直接把目标推给 Dart，不用再走 consume。
+        val target = openTargetOf(intent)
+        if (target != null) {
+            pendingOpenTarget = target
+            channel?.invokeMethod("openTarget", target)
+        }
+    }
+
+    private fun handleOpenIntent(intent: Intent?) {
+        val target = openTargetOf(intent) ?: return
+        pendingOpenTarget = target
+    }
+
+    private fun openTargetOf(intent: Intent?): String? {
+        if (intent == null) return null
+        return if (intent.getBooleanExtra(EXTRA_OPEN_PLAN, false)) "plan" else null
     }
 
     companion object {
         private const val CHANNEL = "wordbook/platform"
         private const val PERMISSION_REQUEST = 4301
+        const val EXTRA_OPEN_PLAN = "open_plan"
     }
 }

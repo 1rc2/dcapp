@@ -95,6 +95,10 @@ class ImportPreviewBuilder {
         duplicateInBook: duplicateInBook,
         // 本次导入内部重复默认保留（AC-612），只有与词书已有词重复才默认跳过。
         selected: !duplicateInBook,
+        unitIndex: raw.unitIndex,
+        unitTitle: raw.unitTitle,
+        sectionIndex: raw.sectionIndex,
+        sectionTitle: raw.sectionTitle,
       ));
       issues.addAll(rowIssues);
     }
@@ -110,6 +114,7 @@ class ImportPreviewBuilder {
       stats: computeImportStats(rows, totalRows: table.rows.length, skippedEmptyRows: table.skippedEmptyRows),
       fileName: fileName,
       headerSkipped: table.headerSkipped,
+      ignoredLongSeparators: table.ignoredLongSeparators,
     );
   }
 
@@ -134,7 +139,14 @@ ImportStats computeImportStats(
   var duplicateBatch = 0;
   var duplicateBook = 0;
   var errors = 0;
+  final units = <int>{};
+  // 小节按 (单元, 小节) 组合计数；单元内未显式分节的默认组合不算一个小节
+  final sections = <String>{};
   for (final row in rows) {
+    units.add(row.unitIndex);
+    if (row.sectionIndex != 0 || row.sectionTitle != null) {
+      sections.add('${row.unitIndex}/${row.sectionIndex}');
+    }
     if (row.hasError) errors++;
     if (!row.importable) continue;
     importable++;
@@ -155,5 +167,7 @@ ImportStats computeImportStats(
     duplicateInBook: duplicateBook,
     errorRows: errors,
     skippedEmptyRows: skippedEmptyRows,
+    unitCount: units.isEmpty ? 0 : units.length,
+    sectionCount: sections.isEmpty ? 0 : sections.length,
   );
 }

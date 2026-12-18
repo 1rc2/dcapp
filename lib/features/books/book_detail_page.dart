@@ -447,12 +447,17 @@ class _WordListState extends ConsumerState<_WordList> {
   bool _hasMore = true;
   Object? _error;
 
+  /// 0.8：导入分组目录。为 null 表示还没取到，此时按旧版平铺列表显示。
+  List<WordUnitSummary>? _units;
+  int _groupGeneration = 0;
+
   @override
   void initState() {
     super.initState();
     _filter = widget.initialFilter;
     _scroll.addListener(_onScroll);
     _load(reset: true);
+    _loadUnits();
   }
 
   @override
@@ -463,6 +468,32 @@ class _WordListState extends ConsumerState<_WordList> {
 
   void _onScroll() {
     if (_scroll.position.extentAfter < 300) _load();
+  }
+
+  Future<void> _loadUnits() async {
+    try {
+      final units = await ref
+          .read(wordItemRepositoryProvider)
+          .listUnits(widget.bookId);
+      if (!mounted) return;
+      setState(() {
+        _units = units;
+        _groupGeneration++;
+      });
+    } on Object {
+      // 分组目录拿不到就退回平铺列表，不影响查看单词
+    }
+  }
+
+  /// 有显式单元/小节标记才切到分组视图；老数据（默认单元 0、无标题）保持平铺。
+  bool get _grouped {
+    final units = _units;
+    if (units == null || units.isEmpty) return false;
+    if (units.length > 1) return true;
+    final unit = units.single;
+    if (unit.unitIndex != 0 || unit.title != null) return true;
+    if (unit.sections.length > 1) return true;
+    return unit.sections.any((s) => s.sectionIndex != 0 || s.title != null);
   }
 
   Future<void> _load({bool reset = false}) async {
@@ -562,6 +593,7 @@ class _WordListState extends ConsumerState<_WordList> {
     );
     if (changed == true) {
       await _load(reset: true);
+      await _loadUnits();
       ref.invalidate(bookOverviewProvider(widget.bookId));
       ref.invalidate(booksOverviewProvider);
     }
@@ -622,95 +654,309 @@ class _WordListState extends ConsumerState<_WordList> {
             ),
           ),
         Expanded(
-          child: _initialLoading
-              ? const ListSkeleton(count: 4)
-              : _items.isEmpty
-              ? EmptyState(
-                  icon: Icons.search_off,
-                  title: '没有符合条件的单词',
-                  message: widget.readOnly
-                      ? '官方词书按词频排序，可以点上方搜索框查找。'
-                      : '换个筛选条件，或去导入更多单词。',
-                  primaryLabel: widget.readOnly ? null : '导入单词',
-                  onPrimary: widget.readOnly
-                      ? null
-                      : () => context.push('/import/${widget.bookId}'),
+          child: _grouped
+              ? _GroupedWordList(
+                  key: ValueKey('group-$_groupGeneration-${_filter.name}'),
+                  bookId: widget.bookId,
+                  units: _units!,
+                  filter: _filter,
+                  onEdit: _edit,
                 )
-              : ListView.separated(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                  itemCount: _items.length + (_hasMore ? 1 : 0),
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    if (index >= _items.length) {
-                      return const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Center(
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      );
-                    }
-                    final item = _items[index];
-                    return InkWell(
-                      onTap: () => _edit(item),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 118,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.word,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  if (item.phonetic != null)
-                                    Text(
-                                      '/${item.phonetic}/',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            Expanded(
-                              child: DefinitionStack(
-                                item: item,
-                                boldMode:
-                                    ref
-                                        .watch(appSettingsProvider)
-                                        .asData
-                                        ?.value
-                                        .boldMode ??
-                                    BoldMode.source,
-                                density: DefinitionDensity.compact,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '问 AI',
-                              onPressed: () => context.push(
-                                '/ai/chat?wordId=${Uri.encodeComponent(item.id)}',
-                              ),
-                              icon: const Icon(
-                                Icons.forum_outlined,
-                                size: 18,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              : _buildFlatList(),
         ),
       ],
+    );
+  }
+
+  Widget _buildFlatList() {
+    if (_initialLoading) return const ListSkeleton(count: 4);
+    if (_items.isEmpty) {
+      return EmptyState(
+        icon: Icons.search_off,
+        title: '没有符合条件的单词',
+        message: widget.readOnly
+            ? '官方词书按词频排序，可以点上方搜索框查找。'
+            : '换个筛选条件，或去导入更多单词。',
+        primaryLabel: widget.readOnly ? null : '导入单词',
+        onPrimary: widget.readOnly
+            ? null
+            : () => context.push('/import/${widget.bookId}'),
+      );
+    }
+    return ListView.separated(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      itemCount: _items.length + (_hasMore ? 1 : 0),
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (context, index) {
+        if (index >= _items.length) {
+          return const Padding(
+            padding: EdgeInsets.all(16),
+            child: Center(
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          );
+        }
+        final item = _items[index];
+        return _WordTile(item: item, onTap: () => _edit(item));
+      },
+    );
+  }
+}
+
+/// 单词行：平铺列表与分组列表共用，样式保持一致。
+class _WordTile extends ConsumerWidget {
+  const _WordTile({required this.item, required this.onTap});
+
+  final WordItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 118,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.word,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  if (item.phonetic != null)
+                    Text(
+                      '/${item.phonetic}/',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: DefinitionStack(
+                item: item,
+                boldMode:
+                    ref.watch(appSettingsProvider).asData?.value.boldMode ??
+                    BoldMode.source,
+                density: DefinitionDensity.compact,
+              ),
+            ),
+            IconButton(
+              tooltip: '问 AI',
+              onPressed: () => context.push(
+                '/ai/chat?wordId=${Uri.encodeComponent(item.id)}',
+              ),
+              icon: const Icon(Icons.forum_outlined, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 0.8：按单元 / 小节分组的词书列表，单元可折叠，展开时才加载该单元的词。
+class _GroupedWordList extends StatefulWidget {
+  const _GroupedWordList({
+    super.key,
+    required this.bookId,
+    required this.units,
+    required this.filter,
+    required this.onEdit,
+  });
+
+  final String bookId;
+  final List<WordUnitSummary> units;
+  final DefinitionFilter filter;
+  final Future<void> Function(WordItem item) onEdit;
+
+  @override
+  State<_GroupedWordList> createState() => _GroupedWordListState();
+}
+
+class _GroupedWordListState extends State<_GroupedWordList> {
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+      itemCount: widget.units.length,
+      itemBuilder: (context, index) {
+        final unit = widget.units[index];
+        final title = unit.title ?? '第 ${unit.unitIndex + 1} 单元';
+        final sectionHint = unit.sections.length > 1
+            ? ' · ${unit.sections.length} 个小节'
+            : '';
+        return Card(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            title: Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              '${unit.wordCount} 词$sectionHint',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+            // 默认只展开第一个单元，避免一次性拉全本词书的释义
+            initiallyExpanded: index == 0,
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            children: [
+              _UnitWordList(
+                bookId: widget.bookId,
+                unit: unit,
+                filter: widget.filter,
+                onEdit: widget.onEdit,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 单个单元内的词条：分页加载，遇到小节变化插一条小节标题。
+class _UnitWordList extends ConsumerStatefulWidget {
+  const _UnitWordList({
+    required this.bookId,
+    required this.unit,
+    required this.filter,
+    required this.onEdit,
+  });
+
+  final String bookId;
+  final WordUnitSummary unit;
+  final DefinitionFilter filter;
+  final Future<void> Function(WordItem item) onEdit;
+
+  @override
+  ConsumerState<_UnitWordList> createState() => _UnitWordListState();
+}
+
+class _UnitWordListState extends ConsumerState<_UnitWordList> {
+  static const _pageSize = 100;
+  final _items = <WordItem>[];
+  bool _loading = false;
+  bool _hasMore = true;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (_loading || !_hasMore) return;
+    setState(() => _loading = true);
+    try {
+      final page = await ref.read(wordItemRepositoryProvider).pageByUnit(
+            widget.bookId,
+            unitIndex: widget.unit.unitIndex,
+            limit: _pageSize,
+            offset: _items.length,
+            filter: widget.filter,
+          );
+      if (!mounted) return;
+      setState(() {
+        _items.addAll(page);
+        _hasMore = page.length == _pageSize;
+        _error = null;
+      });
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// 只有单元里确实分了小节（或多个小节）时才插小节标题。
+  bool get _showSectionHeaders {
+    final sections = widget.unit.sections;
+    if (sections.length > 1) return true;
+    return sections.any((s) => s.sectionIndex != 0 || s.title != null);
+  }
+
+  String _sectionLabel(int sectionIndex) {
+    for (var i = 0; i < widget.unit.sections.length; i++) {
+      final section = widget.unit.sections[i];
+      if (section.sectionIndex == sectionIndex) {
+        return section.title ?? '第 ${i + 1} 节';
+      }
+    }
+    return '第 ${sectionIndex + 1} 节';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (_items.isEmpty) {
+      if (_loading) {
+        return const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        );
+      }
+      if (_error != null) {
+        return Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            '这个单元的词条加载失败。',
+            style: TextStyle(color: scheme.error, fontSize: 12),
+          ),
+        );
+      }
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: Text('这个单元没有符合条件的单词。', style: TextStyle(fontSize: 12)),
+      );
+    }
+
+    final rows = <Widget>[];
+    int? lastSection;
+    for (final item in _items) {
+      if (_showSectionHeaders && item.sectionIndex != lastSection) {
+        lastSection = item.sectionIndex;
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
+            child: Text(
+              _sectionLabel(item.sectionIndex),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: scheme.primary,
+              ),
+            ),
+          ),
+        );
+      }
+      rows.add(
+        _WordTile(item: item, onTap: () => widget.onEdit(item)),
+      );
+    }
+    if (_hasMore) {
+      rows.add(
+        TextButton(
+          onPressed: _loading ? null : _load,
+          child: Text(_loading ? '加载中…' : '加载更多'),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: rows,
     );
   }
 }

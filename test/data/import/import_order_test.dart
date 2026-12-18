@@ -162,4 +162,32 @@ void main() {
     expect(after.map((item) => item.position).toList(), [0, 1, 2, 3, 4]);
   });
 
+  test('1 万词：解析与写库耗时基线（FFI 桌面库，真机以实测为准）', () async {
+    final book = await books.create(name: '一万词');
+    final buffer = StringBuffer();
+    for (var i = 0; i < 10000; i++) {
+      buffer.writeln('word$i|n. 释义 $i');
+    }
+    final text = buffer.toString();
+
+    final parseWatch = Stopwatch()..start();
+    final preview = await previewOf(text, book.id);
+    parseWatch.stop();
+
+    final commitWatch = Stopwatch()..start();
+    final result = await commitService.commit(
+      wordBookId: book.id,
+      preview: preview,
+    );
+    commitWatch.stop();
+
+    expect(preview.rows, hasLength(10000));
+    expect(result.insertedItems, 10000);
+    // 只作基线观察，不做硬性时长断言（CI 机器差异大）。
+    // ignore: avoid_print
+    print(
+      '1 万词：解析 ${parseWatch.elapsedMilliseconds}ms，'
+      '写库 ${commitWatch.elapsedMilliseconds}ms',
+    );
+  });
 }

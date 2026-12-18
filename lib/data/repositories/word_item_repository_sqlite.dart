@@ -72,6 +72,81 @@ class SqliteWordItemRepository implements WordItemRepository {
       "EXISTS (SELECT 1 FROM word_definition d WHERE d.word_item_id = i.id "
       "AND d.deleted_at IS NULL AND d.source = '$source')";
 
+  /// 释义来源筛选的公共口径，列表与分组查询共用。
+  static String _filterSql(DefinitionFilter filter) => switch (filter) {
+        DefinitionFilter.all => '',
+        DefinitionFilter.userImport => _exists('user_import'),
+        DefinitionFilter.localDict =>
+          '${_exists('local_dict')} AND NOT ${_exists('user_import')}',
+        DefinitionFilter.ai =>
+          '${_exists('ai')} AND NOT ${_exists('user_import')} AND NOT ${_exists('local_dict')}',
+        DefinitionFilter.missing => 'NOT EXISTS (SELECT 1 FROM word_definition d '
+            'WHERE d.word_item_id = i.id AND d.deleted_at IS NULL)',
+      };
+
+  @override
+  Future<List<WordUnitSummary>> listUnits(String bookId) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      '''SELECT unit_index, unit_title, section_index, section_title, COUNT(*) AS c
+         FROM word_item
+         WHERE word_book_id = ? AND deleted_at IS NULL
+         GROUP BY unit_index, section_index
+         ORDER BY unit_index ASC, section_index ASC''',
+      [bookId],
+    );
+    final units = <int, List<WordSectionSummary>>{};
+    final unitTitles = <int, String?>{};
+    for (final row in rows) {
+      final unitIndex = (row['unit_index'] as num?)?.toInt() ?? 0;
+      final count = (row['c'] as num?)?.toInt() ?? 0;
+      unitTitles.putIfAbsent(unitIndex, () => row['unit_title'] as String?);
+      units.putIfAbsent(unitIndex, () => []).add(
+            WordSectionSummary(
+              sectionIndex: (row['section_index'] as num?)?.toInt() ?? 0,
+              title: row['section_title'] as String?,
+              wordCount: count,
+            ),
+          );
+    }
+    return [
+      for (final entry in units.entries)
+        WordUnitSummary(
+          unitIndex: entry.key,
+          title: unitTitles[entry.key],
+          wordCount: entry.value.fold<int>(0, (sum, s) => sum + s.wordCount),
+          sections: entry.value,
+        ),
+    ];
+  }
+
+  @override
+  Future<List<WordItem>> pageByUnit(
+    String bookId, {
+    required int unitIndex,
+    int limit = 100,
+    int offset = 0,
+    DefinitionFilter filter = DefinitionFilter.all,
+  }) async {
+    final db = await _database.database;
+    final where = StringBuffer(
+      'i.word_book_id = ? AND i.deleted_at IS NULL AND i.unit_index = ?',
+    );
+    final args = <Object?>[bookId, unitIndex];
+    final filterSql = _filterSql(filter);
+    if (filterSql.isNotEmpty) where.write(' AND $filterSql');
+    args..add(limit)..add(offset);
+
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item i
+         WHERE $where
+         ORDER BY i.section_index, i.position, i.created_at
+         LIMIT ? OFFSET ?''',
+      args,
+    );
+    return _attachDefinitions(db, rows);
+  }
+
   @override
   Future<WordItem?> findById(String id) async {
     final db = await _database.database;

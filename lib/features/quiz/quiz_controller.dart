@@ -100,6 +100,11 @@ class QuizController extends ChangeNotifier {
   /// 提交中：防止同一次作答被连点两次。
   bool _submitting = false;
 
+  /// 结算失败的待提交参数：保留下来重试，避免这次调度白丢。
+  _CommitPayload? _failedCommit;
+
+  bool get hasFailedCommit => _failedCommit != null;
+
   /// 下一题的防抖：快速连点不能跳过题目。
   DateTime? _lastAdvanceAt;
 
@@ -548,32 +553,67 @@ class QuizController extends ChangeNotifier {
     _clearPending();
 
     if (result.settled) {
-      _submitting = true;
-      try {
-        // 只有该词最后一次出现才写调度；中途出现不碰 SM-2（AC-825）。
-        final outcome = await _ref
-            .read(reviewCommitServiceProvider)
-            .commitAnswer(
-              card: current,
-              correct: result.worstRating != AnswerRating.forgot,
-              elapsed: _elapsedByItem[current.item.id] ?? elapsed,
-              reviewedAt: reviewedAt,
-              isNew: current.isNew,
-              qualityOverride: result.quality,
-              sessionId: _sessionId,
-              rating: result.worstRating.dbValue,
-              qValue: result.quality,
-              usedHint: _hintUsedItems.contains(current.item.id),
-              ladderIndex: current.occurrence + 1,
-            );
-        nextIntervalDays = outcome.state.intervalDays;
-      } on Object catch (error) {
-        actionError = '提交失败，请再试一次。$error';
-      } finally {
-        _submitting = false;
-      }
+      // 只有该词最后一次出现才写调度；中途出现不碰 SM-2（AC-825）。
+      // 参数先存下来：写库失败时留着重试，不能把这一次结算丢掉。
+      _failedCommit = _CommitPayload(
+        card: current,
+        correct: result.worstRating != AnswerRating.forgot,
+        elapsed: _elapsedByItem[current.item.id] ?? elapsed,
+        reviewedAt: reviewedAt,
+        isNew: current.isNew,
+        qualityOverride: result.quality,
+        sessionId: _sessionId,
+        rating: result.worstRating.dbValue,
+        qValue: result.quality,
+        usedHint: _hintUsedItems.contains(current.item.id),
+        ladderIndex: current.occurrence + 1,
+      );
+      await _flushCommit();
+      return;
     }
     _notify();
+  }
+
+  /// 把待提交的结算写进本地库。失败时保留 payload，重试不会重复计
+  /// （session_word_result 唯一键兜底）。
+  Future<bool> _flushCommit() async {
+    final payload = _failedCommit;
+    if (payload == null) return true;
+    if (_submitting) return false;
+    _submitting = true;
+    try {
+      final outcome = await _ref
+          .read(reviewCommitServiceProvider)
+          .commitAnswer(
+            card: payload.card,
+            correct: payload.correct,
+            elapsed: payload.elapsed,
+            reviewedAt: payload.reviewedAt,
+            isNew: payload.isNew,
+            qualityOverride: payload.qualityOverride,
+            sessionId: payload.sessionId,
+            rating: payload.rating,
+            qValue: payload.qValue,
+            usedHint: payload.usedHint,
+            ladderIndex: payload.ladderIndex,
+          );
+      nextIntervalDays = outcome.state.intervalDays;
+      actionError = null;
+      _failedCommit = null;
+      return true;
+    } on Object catch (error) {
+      actionError = '这次结算没写进本地库，点「重试提交」再写一次（不会重复计）。$error';
+      return false;
+    } finally {
+      _submitting = false;
+      _notify();
+    }
+  }
+
+  /// 用户点「重试提交」，或在离开本局前兜底重试。
+  Future<void> retryCommit() async {
+    if (_failedCommit == null) return;
+    await _flushCommit();
   }
 
   void _clearPending() {
@@ -596,6 +636,12 @@ class QuizController extends ChangeNotifier {
     if (phase == QuizPhase.finished) return;
     if (phase == QuizPhase.feedback && _pendingCard != null) {
       await _submitPending();
+    }
+    // 上一次结算没写成功：先补写，写不进去就停在反馈页等用户重试，
+    // 绝不带着「已答复但没落库」继续往下走。
+    if (_failedCommit != null) {
+      final ok = await _flushCommit();
+      if (!ok) return;
     }
     final current = session;
     if (current == null) return;
@@ -622,13 +668,22 @@ class QuizController extends ChangeNotifier {
           auto == AutoPron.all || (auto == AutoPron.newWords && current.isNew);
       if (!shouldSpeak) return;
     }
-    unawaited(_ref.read(speechServiceProvider).speak(current.item.word));
+    unawaited(_speak(current.item.word));
+  }
+
+  /// 发音失败（引擎被回收、语音包缺失）只影响听音，不能影响答题流程。
+  Future<void> _speak(String word) async {
+    try {
+      await _ref.read(speechServiceProvider).speak(word);
+    } on Object {
+      // 静默降级：题面本身仍可见，用户可以用「再听一次」重试。
+    }
   }
 
   Future<void> replay() async {
     final current = displayCard ?? card;
     if (current == null) return;
-    await _ref.read(speechServiceProvider).speak(current.item.word);
+    await _speak(current.item.word);
   }
 
   QuizResult buildResult() {
@@ -676,4 +731,33 @@ class QuizController extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// 一次结算的完整参数快照，用于失败重试。
+class _CommitPayload {
+  const _CommitPayload({
+    required this.card,
+    required this.correct,
+    required this.elapsed,
+    required this.reviewedAt,
+    required this.isNew,
+    required this.qualityOverride,
+    required this.sessionId,
+    required this.rating,
+    required this.qValue,
+    required this.usedHint,
+    required this.ladderIndex,
+  });
+
+  final StudyCard card;
+  final bool correct;
+  final Duration elapsed;
+  final DateTime reviewedAt;
+  final bool isNew;
+  final int? qualityOverride;
+  final String? sessionId;
+  final String? rating;
+  final int? qValue;
+  final bool usedHint;
+  final int? ladderIndex;
 }

@@ -85,6 +85,22 @@ class ImportCommitService {
         );
         var nextPosition = ((maxRows.first['m'] as num?)?.toInt() ?? -1) + 1;
 
+        // 0.8：追加导入如果带单元/小节标记，单元编号也接在已有之后，
+        // 否则新批次的词会被并进旧单元 0，分组展示就错位了。
+        final maxUnitRows = await txn.rawQuery(
+          'SELECT COALESCE(MAX(unit_index), -1) AS m FROM word_item WHERE word_book_id = ?',
+          [wordBookId],
+        );
+        final maxUnitIndex = ((maxUnitRows.first['m'] as num?)?.toInt() ?? -1);
+        final hasStructure = rows.any(
+          (row) =>
+              row.unitIndex != 0 ||
+              row.unitTitle != null ||
+              row.sectionIndex != 0 ||
+              row.sectionTitle != null,
+        );
+        final unitOffset = hasStructure && maxUnitIndex >= 0 ? maxUnitIndex + 1 : 0;
+
         final batch = txn.batch();
         for (final row in rows) {
           final source = row.definitionSource;
@@ -98,6 +114,10 @@ class ImportCommitService {
             'word': row.word,
             'word_key': row.wordKey,
             'position': nextPosition++,
+            'unit_index': row.unitIndex + unitOffset,
+            'unit_title': row.unitTitle,
+            'section_index': row.sectionIndex,
+            'section_title': row.sectionTitle,
             'phonetic': null,
             'extend': null,
             'note': null,

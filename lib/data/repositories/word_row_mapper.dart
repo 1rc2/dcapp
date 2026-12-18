@@ -7,7 +7,8 @@ class WordRowMapper {
   const WordRowMapper._();
 
   static const String itemColumns =
-      'id, word_book_id, word, word_key, position, phonetic, extend, note, status, '
+      'id, word_book_id, word, word_key, position, unit_index, unit_title, '
+      'section_index, section_title, phonetic, extend, note, status, '
       'ease_factor, interval_days, repetitions, lapses, next_review_at, last_review_at, '
       'ai_mastery_score, ai_mastery_level, ai_mastery_at, user_marked_level, '
       'last_review_correct, wrong_at, import_session_id, created_at, updated_at, deleted_at';
@@ -25,6 +26,10 @@ class WordRowMapper {
       word: row['word'] as String,
       wordKey: row['word_key'] as String,
       position: (row['position'] as num?)?.toInt() ?? 0,
+      unitIndex: (row['unit_index'] as num?)?.toInt() ?? 0,
+      unitTitle: row['unit_title'] as String?,
+      sectionIndex: (row['section_index'] as num?)?.toInt() ?? 0,
+      sectionTitle: row['section_title'] as String?,
       phonetic: row['phonetic'] as String?,
       extend: row['extend'] as String?,
       note: row['note'] as String?,

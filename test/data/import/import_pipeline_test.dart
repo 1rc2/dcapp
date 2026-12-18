@@ -160,4 +160,55 @@ void main() {
     expect(preview.rows.length, 15000);
     expect(preview.rows.last.word, 'word14999');
   });
+
+  test('预览统计单元 / 小节数，并把分组写进每行', () async {
+    final preview = await pipeline.prepare(const ImportRequest(
+      mode: ImportMode.paste,
+      pastedText: '# 第一单元\n'
+          'abandon|v. 放弃\n'
+          'ability|n. 能力\n'
+          '## 第一组\n'
+          'absorb|v. 吸收\n'
+          '# 第二单元\n'
+          'accent|n. 口音\n'
+          'access|n. 通道\n'
+          '-----\n'
+          'accept|v. 接受\n',
+    ));
+
+    expect(preview.stats.unitCount, 2);
+    expect(preview.stats.sectionCount, 2);
+    expect(preview.rows.map((row) => row.unitTitle).toList(), [
+      '第一单元',
+      '第一单元',
+      '第一单元',
+      '第二单元',
+      '第二单元',
+      '第二单元',
+    ]);
+    expect(preview.rows.map((row) => row.sectionTitle).toList(), [
+      null,
+      null,
+      '第一组',
+      null,
+      null,
+      null,
+    ]);
+    expect(preview.ignoredLongSeparators, 0);
+  });
+
+  test('每词后跟长线时提示「长线按词条分隔处理」，词数与单元数不变', () async {
+    final preview = await pipeline.prepare(const ImportRequest(
+      mode: ImportMode.paste,
+      pastedText: 'abandon|v. 放弃\n'
+          '==============\n'
+          'ability|n. 能力\n'
+          '==============\n'
+          'absorb|v. 吸收\n',
+    ));
+
+    expect(preview.rows, hasLength(3));
+    expect(preview.stats.unitCount, 1);
+    expect(preview.ignoredLongSeparators, 2);
+  });
 }

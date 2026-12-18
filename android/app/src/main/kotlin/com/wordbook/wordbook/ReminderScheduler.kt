@@ -247,6 +247,8 @@ object ReminderScheduler {
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            // 点通知直接落到「计划」页，不要求用户再找。
+            putExtra(MainActivity.EXTRA_OPEN_PLAN, true)
         }
         val contentIntent = PendingIntent.getActivity(
             context,

@@ -284,7 +284,14 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                     missing: missing,
                     duplicate: batchDuplicates,
                     skippedBook: _skippedBook,
+                    unitCount: _preview.stats.unitCount,
+                    sectionCount: _preview.stats.sectionCount,
                   ),
+                  if (_preview.ignoredLongSeparators > 0)
+                    const NoticeBar(
+                      message: '检测到长分隔线，但按规则判定为词条分隔：长线按词条分隔处理，不切分单元。',
+                      severity: NoticeSeverity.warning,
+                    ),
                   if (widget.args.existingWords + selected.length > 10000)
                     NoticeBar(
                       message:
@@ -410,6 +417,8 @@ class _StatsBar extends StatelessWidget {
     required this.missing,
     required this.duplicate,
     required this.skippedBook,
+    required this.unitCount,
+    required this.sectionCount,
   });
 
   final int total;
@@ -418,6 +427,8 @@ class _StatsBar extends StatelessWidget {
   final int missing;
   final int duplicate;
   final int skippedBook;
+  final int unitCount;
+  final int sectionCount;
 
   @override
   Widget build(BuildContext context) {
@@ -432,6 +443,11 @@ class _StatsBar extends StatelessWidget {
           Text(
             '共 $total 条 · 我的释义 $user · 词库补全 $dict · 缺失 $missing · 重复 $duplicate',
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '识别到 $unitCount 个单元 / $sectionCount 个小节；单元小节只影响分组展示，学习顺序仍按文件先后。',
+            style: const TextStyle(fontSize: 12),
           ),
           const SizedBox(height: 2),
           Text(

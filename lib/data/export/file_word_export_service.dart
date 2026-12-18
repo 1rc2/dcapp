@@ -26,10 +26,8 @@ class FileWordExportService implements WordExportPort {
     if (data.isEmpty) throw const FileSystemException('没有可导出的单词');
     final buffer = StringBuffer();
     for (final book in data) {
-      if (bookId == null) buffer.writeln('# ${book.bookName}');
-      for (final word in book.words) {
-        buffer.writeln('${word.word}|${word.primaryText ?? ''}');
-      }
+      if (bookId == null) buffer.writeln('#! ${book.bookName}');
+      _writeTxtBody(buffer, book);
     }
     final fileName = _fileName(bookId == null ? '背单词备份' : data.first.bookName, 'txt');
     final file = await _write(fileName, buffer.toString());
@@ -38,6 +36,33 @@ class FileWordExportService implements WordExportPort {
       wordCount: data.fold(0, (sum, book) => sum + book.words.length),
       fileName: fileName,
     );
+  }
+
+  /// 0.8：把单元 / 小节写成 `#` `##` 标题 + 分隔线，导出后能原样导回。
+  /// 无标题的匿名单元只写分隔线；默认单元（0 且无标题）不写任何标记，保持旧格式。
+  static void _writeTxtBody(StringBuffer buffer, _BookExport book) {
+    String? currentUnit;
+    String? currentSection;
+    for (final word in book.words) {
+      final unitKey = '${word.unitIndex}\u0000${word.unitTitle}';
+      if (currentUnit != unitKey) {
+        currentUnit = unitKey;
+        currentSection = null;
+        if (word.unitTitle != null || word.unitIndex != 0) {
+          if (word.unitTitle != null) buffer.writeln('# ${word.unitTitle}');
+          buffer.writeln('=' * 12);
+        }
+      }
+      final sectionKey = '${word.sectionIndex}\u0000${word.sectionTitle}';
+      if (currentSection != sectionKey) {
+        currentSection = sectionKey;
+        if (word.sectionTitle != null || word.sectionIndex != 0) {
+          if (word.sectionTitle != null) buffer.writeln('## ${word.sectionTitle}');
+          buffer.writeln('-' * 8);
+        }
+      }
+      buffer.writeln('${word.word}|${word.primaryText ?? ''}');
+    }
   }
 
   @override
@@ -90,10 +115,8 @@ class FileWordExportService implements WordExportPort {
     if (data.isEmpty) throw const FileSystemException('没有可导出的单词');
     final buffer = StringBuffer();
     for (final book in data) {
-      if (bookId == null) buffer.writeln('# ${book.bookName}');
-      for (final word in book.words) {
-        buffer.writeln('${word.word}|${word.primaryText ?? ''}');
-      }
+      if (bookId == null) buffer.writeln('#! ${book.bookName}');
+      _writeTxtBody(buffer, book);
     }
     return buffer.toString();
   }
@@ -136,11 +159,14 @@ class FileWordExportService implements WordExportPort {
     if (bookId != null) args.add(bookId);
 
     final itemRows = await db.rawQuery(
-      '''SELECT i.id, i.word, i.word_book_id, b.name AS book_name, b.sort_order
+      '''SELECT i.id, i.word, i.word_book_id, i.unit_index, i.unit_title,
+                i.section_index, i.section_title,
+                b.name AS book_name, b.sort_order
          FROM word_item i
          JOIN word_book b ON b.id = i.word_book_id
          WHERE i.deleted_at IS NULL AND b.deleted_at IS NULL $filter
-         ORDER BY b.sort_order ASC, b.created_at ASC, i.word_key ASC, i.created_at ASC''',
+         ORDER BY b.sort_order ASC, b.created_at ASC,
+                  i.unit_index ASC, i.section_index ASC, i.position ASC, i.created_at ASC''',
       args,
     );
     final definitionRows = await db.rawQuery(
@@ -169,6 +195,10 @@ class FileWordExportService implements WordExportPort {
       final definitions = definitionsByItem[row['id']] ?? const [];
       book.words.add(_ExportWord(
         word: row['word'] as String,
+        unitIndex: (row['unit_index'] as num?)?.toInt() ?? 0,
+        unitTitle: row['unit_title'] as String?,
+        sectionIndex: (row['section_index'] as num?)?.toInt() ?? 0,
+        sectionTitle: row['section_title'] as String?,
         definitions: definitions
             .map((definition) => _ExportDefinition(
                   text: definition.text,
@@ -233,10 +263,21 @@ class _BookExport {
 }
 
 class _ExportWord {
-  _ExportWord({required this.word, required this.definitions});
+  _ExportWord({
+    required this.word,
+    required this.definitions,
+    this.unitIndex = 0,
+    this.unitTitle,
+    this.sectionIndex = 0,
+    this.sectionTitle,
+  });
 
   final String word;
   final List<_ExportDefinition> definitions;
+  final int unitIndex;
+  final String? unitTitle;
+  final int sectionIndex;
+  final String? sectionTitle;
 
   String? get primaryText => definitions.isEmpty ? null : definitions.first.text;
 

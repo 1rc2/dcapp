@@ -47,6 +47,18 @@ abstract interface class WordItemRepository {
     DefinitionFilter filter = DefinitionFilter.all,
   });
 
+  /// 0.8：词书详情的分组目录，单元 → 小节 → 词数（只统计未删除词条）。
+  Future<List<WordUnitSummary>> listUnits(String bookId);
+
+  /// 0.8：某个单元下的词条，按导入顺序 position 返回（分组展示用，不影响刷题）。
+  Future<List<WordItem>> pageByUnit(
+    String bookId, {
+    required int unitIndex,
+    int limit = 100,
+    int offset = 0,
+    DefinitionFilter filter = DefinitionFilter.all,
+  });
+
   Future<WordItem?> findById(String id);
 
   /// 复习/新词队列：每本词书独立取数，由上层合并配额。
@@ -125,6 +137,34 @@ class DailyCount {
 
 /// 词书详情按「主释义来源」筛选。
 enum DefinitionFilter { all, userImport, localDict, ai, missing }
+
+/// 单元内的小节（0.8 导入分组）。
+class WordSectionSummary {
+  const WordSectionSummary({
+    required this.sectionIndex,
+    this.title,
+    required this.wordCount,
+  });
+
+  final int sectionIndex;
+  final String? title;
+  final int wordCount;
+}
+
+/// 词书的一个单元：标题可空（无标题的纯分隔线），词数用于折叠头展示。
+class WordUnitSummary {
+  const WordUnitSummary({
+    required this.unitIndex,
+    this.title,
+    required this.wordCount,
+    required this.sections,
+  });
+
+  final int unitIndex;
+  final String? title;
+  final int wordCount;
+  final List<WordSectionSummary> sections;
+}
 
 abstract interface class SettingsRepository {
   Future<String?> read(String key);

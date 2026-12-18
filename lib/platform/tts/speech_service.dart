@@ -156,12 +156,26 @@ class FlutterSpeechService implements SpeechService {
   @override
   Future<void> speak(String word) async {
     if (!_config.enabled) return;
-    await _tts.stop();
-    await _tts.speak(word);
+    try {
+      await _tts.stop();
+      await _tts.speak(word);
+    } on Object {
+      // 语音引擎异常不能把刷题带崩：标记不可用，后续题按无语音处理。
+      _cached = SpeechCapability(
+        available: false,
+        reason: '系统语音引擎播放失败，已临时关闭发音',
+      );
+    }
   }
 
   @override
-  Future<void> stop() => _tts.stop();
+  Future<void> stop() async {
+    try {
+      await _tts.stop();
+    } on Object {
+      // 停止失败无副作用，忽略。
+    }
+  }
 
   @override
   Future<void> dispose() => _tts.stop();

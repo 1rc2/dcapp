@@ -103,17 +103,133 @@ void main() {
     expect(table.issues.single.code, ImportIssueCode.rowTooLong);
   });
 
-  test('导出 TXT 的 # 书名分节行会被跳过，备份可以重新导入', () {
+  test('手写的 # 行按单元标题处理，不再是注释', () {
     const parser = TextTableParser();
     final table = parser.parse(
       '# 四级核心\nabandon|v. 放弃\n# 考研核心\nability|n. 能力\n',
     );
     expect(table.rows.map((row) => row.cells.first), ['abandon', 'ability']);
+    expect(table.rows.map((row) => row.unitTitle), ['四级核心', '考研核心']);
+    expect(table.rows.map((row) => row.unitIndex), [1, 2]);
+    expect(table.issues, isEmpty);
+  });
+
+  test('#! 书籍分隔行被跳过，不会变成单元标题', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '#! 四级核心\n'
+      '# 第一单元\n'
+      'abandon|v. 放弃\n'
+      '#! 考研核心\n'
+      '# 第二单元\n'
+      'ability|n. 能力\n',
+    );
+    expect(table.rows.map((row) => row.cells.first), ['abandon', 'ability']);
+    // 书籍名不进入单元标题，只有真正的 `# 单元` 才算
+    expect(table.rows.map((row) => row.unitTitle).toSet(), {'第一单元', '第二单元'});
     expect(
-      table.issues.where(
-        (issue) => issue.code == ImportIssueCode.commentSkipped,
-      ),
+      table.issues.where((i) => i.code == ImportIssueCode.commentSkipped),
       hasLength(2),
     );
+  });
+
+  test('分隔线不产生词条：长短线只切分组', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '============\n'
+      'abandon|v. 放弃\n'
+      'ability|n. 能力\n'
+      '------\n'
+      'absorb|v. 吸收\n',
+    );
+    expect(table.rows.map((row) => row.cells.first), ['abandon', 'ability', 'absorb']);
+    expect(table.rows.map((row) => row.unitIndex), [1, 1, 1]);
+    expect(table.rows.map((row) => row.sectionIndex), [0, 0, 1]);
+    expect(table.ignoredLongSeparators, 0);
+  });
+
+  test('长线与短线分层：≥10 / —=*# 是单元，3~9 的 -_~. 是小节', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '# 单元一\n'
+      'abandon|v. 放弃\n'
+      'ability|n. 能力\n'
+      'absorb|v. 吸收\n'
+      '-----\n'
+      'accent|n. 口音\n'
+      'access|n. 通道\n'
+      '==========\n'
+      'adapt|v. 适应\n'
+      'admit|v. 承认\n'
+      'admire|v. 钦佩\n',
+    );
+    expect(table.rows.map((row) => row.unitIndex).toSet(), {1, 2});
+    // 第一单元：标题后 1 个默认分组 + `-----` 之后第 2 组；第二单元重新从 0 开始
+    expect(
+      table.rows.map((row) => row.sectionIndex).toList(),
+      [0, 0, 0, 1, 1, 0, 0, 0],
+    );
+    expect(table.rows.map((row) => row.unitTitle).toSet(), {'单元一', null});
+  });
+
+  test('每词后都跟长线：判定为词条分隔，全部忽略、不切单元', () {
+    const parser = TextTableParser();
+    final text = [
+      'abandon|v. 放弃',
+      '==============',
+      'ability|n. 能力',
+      '==============',
+      'absorb|v. 吸收',
+      '==============',
+      'accent|n. 口音',
+    ].join('\n');
+    final table = parser.parse(text);
+    expect(table.rows, hasLength(4));
+    expect(table.rows.map((row) => row.unitIndex).toSet(), {0});
+    expect(table.rows.map((row) => row.cells.first).toList(), [
+      'abandon',
+      'ability',
+      'absorb',
+      'accent',
+    ]);
+    expect(table.ignoredLongSeparators, 3);
+  });
+
+  test('# 单元名 / ## 小节名 显式标题，标题行不计词条', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '# 高频词\n'
+      '## 第一组\n'
+      'abandon|v. 放弃\n'
+      'ability|n. 能力\n'
+      '## 第二组\n'
+      'absorb|v. 吸收\n',
+    );
+    expect(table.rows, hasLength(3));
+    expect(table.rows.map((row) => row.unitTitle).toSet(), {'高频词'});
+    expect(table.rows.map((row) => row.sectionTitle).toList(), [
+      '第一组',
+      '第一组',
+      '第二组',
+    ]);
+    expect(
+      table.rows.map((row) => row.cells.first).contains('高频词'),
+      isFalse,
+    );
+  });
+
+  test('标题后紧跟的装饰分隔线不重复开新组（导出可原样导回）', () {
+    const parser = TextTableParser();
+    final table = parser.parse(
+      '# 单元一\n'
+      '============\n'
+      'abandon|v. 放弃\n'
+      '## 小节一\n'
+      '--------\n'
+      'ability|n. 能力\n',
+    );
+    expect(table.rows.map((row) => row.unitIndex).toSet(), {1});
+    expect(table.rows.map((row) => row.sectionIndex).toSet(), {0, 1});
+    expect(table.rows.map((row) => row.unitTitle).toSet(), {'单元一'});
   });
 }

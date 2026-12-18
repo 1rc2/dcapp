@@ -28,8 +28,8 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 11);
-    expect(schemaVersion, 11);
+    expect(await db.getVersion(), 12);
+    expect(schemaVersion, 12);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -63,6 +63,11 @@ void main() {
         'last_review_correct',
         'wrong_at',
         'word_key',
+        // v12：导入分组列
+        'unit_index',
+        'unit_title',
+        'section_index',
+        'section_title',
       ]),
     );
     expect(itemColumns, isNot(contains('legacy_memory_level')));
@@ -151,7 +156,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 11);
+    expect(await reopened.getVersion(), 12);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -169,7 +174,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 11);
+    expect(await db.getVersion(), 12);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -212,7 +217,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 11);
+    expect(await restored.getVersion(), 12);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -305,7 +310,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 12');
+    await raw.execute('PRAGMA user_version = ${schemaVersion + 1}');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -315,12 +320,12 @@ void main() {
       throwsA(
         isA<DatabaseFailure>()
             .having((e) => e.message, 'message', contains('升级 App'))
-            .having((e) => e.message, 'message', contains('v11')),
+            .having((e) => e.message, 'message', contains('v${schemaVersion + 1}')),
       ),
     );
   });
 
-  test('v4 库增量升级到 v11：补齐列与结算/偏好表，旧数据保留', () async {
+  test('v4 库增量升级到 v12：补齐列与结算/偏好表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -361,7 +366,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 11);
+    expect(await db.getVersion(), 12);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -375,6 +380,19 @@ void main() {
       'PRAGMA table_info(word_item)',
     )).map((r) => r['name']).toSet();
     expect(itemColumns, containsAll(['correct_streak', 'last_correct_day']));
+    // v12：旧库补分组列，所有旧词条落到默认单元 0（单单元）。
+    expect(
+      itemColumns,
+      containsAll(['unit_index', 'unit_title', 'section_index', 'section_title']),
+    );
+    final oldItems = await db.query('word_item', orderBy: 'id');
+    expect(oldItems, hasLength(2));
+    for (final old in oldItems) {
+      expect(old['unit_index'], 0);
+      expect(old['unit_title'], isNull);
+      expect(old['section_index'], 0);
+      expect(old['section_title'], isNull);
+    }
 
     // v9：每词每局只结算一次的唯一键表。
     final resultColumns = (await db.rawQuery(

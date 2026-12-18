@@ -102,6 +102,10 @@ class WordItem {
     required this.word,
     required this.wordKey,
     this.position = 0,
+    this.unitIndex = 0,
+    this.unitTitle,
+    this.sectionIndex = 0,
+    this.sectionTitle,
     this.phonetic,
     this.extend,
     this.note,
@@ -126,6 +130,13 @@ class WordItem {
 
   /// 导入顺序：同一本词书内新词按它升序出词（0 起，追加导入接在最大值之后）。
   final int position;
+
+  /// 导入时按分隔线 / `#` `##` 标题划分的单元与小节，只影响分组展示。
+  final int unitIndex;
+  final String? unitTitle;
+  final int sectionIndex;
+  final String? sectionTitle;
+
   final String? phonetic;
 
   /// AI 补充的例句/词根/辨析，独立字段，绝不与主释义混写。
@@ -206,6 +217,10 @@ class WordItem {
       word: word,
       wordKey: wordKey,
       position: position,
+      unitIndex: unitIndex,
+      unitTitle: unitTitle,
+      sectionIndex: sectionIndex,
+      sectionTitle: sectionTitle,
       phonetic: phonetic ?? this.phonetic,
       extend: extend ?? this.extend,
       note: note ?? this.note,

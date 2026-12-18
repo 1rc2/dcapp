@@ -110,6 +110,19 @@ class _FakeItems implements WordItemRepository {
       items;
 
   @override
+  Future<List<WordUnitSummary>> listUnits(String bookId) async => const [];
+
+  @override
+  Future<List<WordItem>> pageByUnit(
+    String bookId, {
+    required int unitIndex,
+    int limit = 100,
+    int offset = 0,
+    DefinitionFilter filter = DefinitionFilter.all,
+  }) async =>
+      items.where((item) => item.unitIndex == unitIndex).skip(offset).take(limit).toList();
+
+  @override
   Future<WordItem?> findById(String id) async {
     for (final item in items) {
       if (item.id == id) return item;
@@ -158,6 +171,12 @@ class _FakePreferences implements LearningPreferencesRepository {
 
 /// 记录每一次结算，用来断言「每词只写一次」与三档口径。
 class _FakeCommitter implements ReviewCommitter {
+  _FakeCommitter({this.failTimes = 0}) : qValues = [];
+
+  /// 前 N 次结算抛错，用来模拟写库失败后的重试。
+  int failTimes;
+  int attempts = 0;
+
   final List<bool> calls = [];
   final List<String> settledWords = [];
   final List<int?> qualities = [];
@@ -166,8 +185,6 @@ class _FakeCommitter implements ReviewCommitter {
   final List<int?> qValues;
   final List<bool> usedHints = [];
   final List<int?> ladderIndexes = [];
-
-  _FakeCommitter() : qValues = [];
 
   @override
   Future<ReviewCommitOutcome> commitAnswer({
@@ -183,6 +200,11 @@ class _FakeCommitter implements ReviewCommitter {
     bool usedHint = false,
     int? ladderIndex,
   }) async {
+    attempts++;
+    if (failTimes > 0) {
+      failTimes--;
+      throw StateError('写库失败（测试注入）');
+    }
     calls.add(correct);
     settledWords.add(card.item.id);
     qualities.add(qualityOverride);
@@ -272,8 +294,9 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
   required List<WordItem> items,
   List<WordItem> dueItems = const [],
   LearningPreferences preferences = LearningPreferences.defaults,
+  ReviewCommitter? committer,
 }) async {
-  final committer = _FakeCommitter();
+  final fakeCommitter = committer as _FakeCommitter? ?? _FakeCommitter();
   final clock = FixedClock(DateTime(2026, 12, 16, 10));
   // 反馈区比一屏高，给测试一块更大的画布，避免「继续」在懒加载列表外。
   tester.view.physicalSize = const Size(900, 2000);
@@ -292,7 +315,7 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
         ),
         wordItemRepositoryProvider
             .overrideWithValue(_FakeItems(items, dueItems: dueItems)),
-        reviewCommitServiceProvider.overrideWithValue(committer),
+        reviewCommitServiceProvider.overrideWithValue(fakeCommitter),
         speechServiceProvider.overrideWithValue(_NoSpeech()),
         clockProvider.overrideWithValue(clock),
         learningPreferencesRepositoryProvider
@@ -305,7 +328,7 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
     ),
   );
   await tester.pumpAndSettle();
-  return (committer, clock);
+  return (fakeCommitter, clock);
 }
 
 Finder optionOf(String text) => find.byKey(ValueKey('option-$text'));
@@ -553,5 +576,47 @@ void main() {
     expect(find.text('答错了。'), findsOneWidget);
     expect(find.textContaining('你写的是 abando'), findsOneWidget);
     expect(committer.calls, isEmpty);
+  });
+
+  testWidgets('结算写库失败：保留这次结算，点「重试提交」补写且只写一次', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    // 第一次失败后控制器会自动补写一次，所以这里注入两次失败，
+    // 才能停在反馈页让用户看到「重试提交」。
+    final flaky = _FakeCommitter(failTimes: 2);
+    final (committer, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      committer: flaky,
+    );
+    final expected = buildExpected(items);
+    expect(expected, hasLength(3));
+
+    // 前两次出现不结算，第三次出现才结算：在这里注入写库失败。
+    for (var i = 0; i < expected.length; i++) {
+      await answerCorrectly(tester, expected[i]);
+      if (i < expected.length - 1) {
+        await continueNext(tester, clock);
+      } else {
+        clock.advance(const Duration(seconds: 2));
+        await tester.tap(find.text('继续'));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    // 失败后停在反馈页：错误可见、这次结算没有写进库。
+    expect(find.text('重试提交'), findsOneWidget);
+    expect(find.textContaining('没写进本地库'), findsOneWidget);
+    expect(committer.settledWords, isEmpty);
+    expect(committer.attempts, 2);
+
+    await tester.tap(find.text('重试提交'));
+    await tester.pumpAndSettle();
+    expect(committer.settledWords, ['w0']);
+    expect(committer.attempts, 3);
+    expect(find.text('重试提交'), findsNothing);
+
+    // 补写成功后继续：正常进入小结，数字仍是 1 个词。
+    await continueNext(tester, clock);
+    expect(find.textContaining('1 个词'), findsOneWidget);
   });
 }

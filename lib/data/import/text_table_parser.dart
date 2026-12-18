@@ -6,10 +6,15 @@ import '../../domain/import/import_models.dart';
 ///   * 文本行号 = 物理行号（从 1 开始，空行也占行号）
 ///   * 分隔符支持 Tab / `|` / `,`；同一文件里混用时降级为逐行判断并给出告警
 ///   * 只取前两列；第三列起的内容会被忽略（Excel 场景由读取层处理）
+///   * 0.8 起：只由标点组成的分隔线与 `# / ##` 显式标题用来划分单元 / 小节，
+///     它们不产生词条；单元小节只影响分组展示，出词顺序仍由 position 决定。
 class TextTableParser {
   const TextTableParser();
 
   static const int maxLineLength = 2000;
+
+  /// 长线之间平均不足这么多个词条时，判定长线是「词条分隔」而不是单元分隔。
+  static const int minWordsPerLongSeparator = 2;
 
   static const Set<String> _headerWords = {
     'word',
@@ -29,30 +34,99 @@ class TextTableParser {
     var skippedEmpty = 0;
 
     final delimiter = forcedDelimiter ?? _detectDelimiter(lines);
+
+    // 第一遍只做行分类：长线要不要当分隔线，取决于全篇词条密度，必须整体看。
+    final scans = <int, _LineScan>{};
+    var dataLineCount = 0;
+    var longSeparatorCount = 0;
+    for (var index = 0; index < lines.length; index++) {
+      final trimmed = lines[index].trim();
+      if (trimmed.isEmpty) continue;
+      final scan = _classify(trimmed);
+      scans[index] = scan;
+      if (scan.kind == _LineKind.data) {
+        dataLineCount++;
+      } else if (scan.kind == _LineKind.unitSeparator) {
+        longSeparatorCount++;
+      }
+    }
+    // 规则 3：几乎每个词条后面都跟一条长线时，长线是词条分隔，全部忽略。
+    final ignoreLongSeparators = longSeparatorCount > 0 &&
+        dataLineCount < longSeparatorCount * minWordsPerLongSeparator;
+    var ignoredLongSeparators = 0;
+
     var headerSkipped = false;
     var headerChecked = false;
+    var unitIndex = 0;
+    var sectionIndex = 0;
+    String? unitTitle;
+    String? sectionTitle;
+    // 标题后面紧跟的纯装饰分隔线（导出时会写）不重复开新组。
+    var rowsSinceMarker = 0;
+    var lastMarkerWasTitle = false;
 
     for (var index = 0; index < lines.length; index++) {
       final lineNumber = index + 1;
       final raw = lines[index];
-      if (raw.trim().isEmpty) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
         skippedEmpty++;
         continue;
       }
-      // 导出 TXT 用 `# 书名` 做分节标记；再次导入时必须跳过，
-      // 否则会把「# 四级核心」当成一个单词，备份文件就导不回来了。
-      if (raw.trimLeft().startsWith('#')) {
-        issues.add(
-          RowIssue(
-            line: lineNumber,
-            code: ImportIssueCode.commentSkipped,
-            message: '注释行，已跳过。',
-            severity: IssueSeverity.info,
-            raw: raw,
-          ),
-        );
-        continue;
+
+      final scan = scans[index]!;
+      switch (scan.kind) {
+        case _LineKind.bookHeader:
+          // `#! 书名` 是整库备份的书籍分隔行，不是单元标题。
+          issues.add(
+            RowIssue(
+              line: lineNumber,
+              code: ImportIssueCode.commentSkipped,
+              message: '书籍分隔行「${scan.title}」，已跳过。',
+              severity: IssueSeverity.info,
+              raw: raw,
+            ),
+          );
+          continue;
+        case _LineKind.unitTitle:
+          unitIndex++;
+          unitTitle = scan.title;
+          // 小节编号在单元内重新从 0 开始，分组用 (unit, section) 组合
+          sectionIndex = 0;
+          sectionTitle = null;
+          rowsSinceMarker = 0;
+          lastMarkerWasTitle = true;
+          continue;
+        case _LineKind.sectionTitle:
+          sectionIndex++;
+          sectionTitle = scan.title;
+          rowsSinceMarker = 0;
+          lastMarkerWasTitle = true;
+          continue;
+        case _LineKind.unitSeparator:
+          if (ignoreLongSeparators) {
+            ignoredLongSeparators++;
+            continue;
+          }
+          if (rowsSinceMarker == 0 && lastMarkerWasTitle) continue;
+          unitIndex++;
+          unitTitle = null;
+          sectionIndex = 0;
+          sectionTitle = null;
+          rowsSinceMarker = 0;
+          lastMarkerWasTitle = false;
+          continue;
+        case _LineKind.sectionSeparator:
+          if (rowsSinceMarker == 0 && lastMarkerWasTitle) continue;
+          sectionIndex++;
+          sectionTitle = null;
+          rowsSinceMarker = 0;
+          lastMarkerWasTitle = false;
+          continue;
+        case _LineKind.data:
+          break;
       }
+
       if (raw.length > maxLineLength) {
         issues.add(
           RowIssue(
@@ -104,8 +178,13 @@ class TextTableParser {
           line: lineNumber,
           cells: cleaned.length > 2 ? cleaned.sublist(0, 2) : cleaned,
           raw: raw,
+          unitIndex: unitIndex,
+          unitTitle: unitTitle,
+          sectionIndex: sectionIndex,
+          sectionTitle: sectionTitle,
         ),
       );
+      rowsSinceMarker++;
     }
 
     return ParsedTable(
@@ -114,6 +193,7 @@ class TextTableParser {
       issues: issues,
       skippedEmptyRows: skippedEmpty,
       headerSkipped: headerSkipped,
+      ignoredLongSeparators: ignoredLongSeparators,
     );
   }
 
@@ -133,6 +213,74 @@ class TextTableParser {
         second == 'meaning';
   }
 
+  /// 行分类：书籍分隔行（`#!`）优先，其次显式标题，
+  /// 最后只看「是否纯标点 + 长度」判断分隔线。
+  static _LineScan _classify(String trimmed) {
+    if (trimmed.startsWith('#!')) {
+      return _LineScan(_LineKind.bookHeader, trimmed.substring(2).trim());
+    }
+    final hashCount = _leadingHashCount(trimmed);
+    if (hashCount > 0) {
+      final rest = trimmed.substring(hashCount).trim();
+      if (rest.isNotEmpty) {
+        return hashCount >= 2
+            ? _LineScan(_LineKind.sectionTitle, rest)
+            : _LineScan(_LineKind.unitTitle, rest);
+      }
+    }
+
+    final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+    if (compact.length < 3 || !_isPunctuationOnly(compact)) {
+      return const _LineScan(_LineKind.data, null);
+    }
+    return _LineScan(
+      _isUnitSeparator(compact) ? _LineKind.unitSeparator : _LineKind.sectionSeparator,
+      null,
+    );
+  }
+
+  static int _leadingHashCount(String line) {
+    var count = 0;
+    while (count < line.length && line[count] == '#') {
+      count++;
+    }
+    return count;
+  }
+
+  /// 纯标点：不含字母 / 数字 / 汉字等有语义字符。
+  static bool _isPunctuationOnly(String compact) {
+    for (final rune in compact.runes) {
+      if (_isWordRune(rune)) return false;
+    }
+    return true;
+  }
+
+  static bool _isWordRune(int rune) {
+    if (rune >= 0x30 && rune <= 0x39) return true; // 0-9
+    if ((rune >= 0x41 && rune <= 0x5A) || (rune >= 0x61 && rune <= 0x7A)) {
+      return true; // A-Z a-z
+    }
+    if (rune >= 0xC0 && rune <= 0x2AF) return true; // 拉丁扩展
+    if (rune >= 0x370 && rune <= 0x4FF) return true; // 希腊 / 西里尔
+    if (rune >= 0x4E00 && rune <= 0x9FFF) return true; // 汉字
+    if (rune >= 0x3040 && rune <= 0x30FF) return true; // 日文假名
+    if (rune >= 0x3400 && rune <= 0x4DBF) return true; // 扩展 A
+    if (rune >= 0xAC00 && rune <= 0xD7AF) return true; // 韩文
+    if (rune >= 0x3005 && rune <= 0x3007) return true; // 々〆〇
+    if (rune >= 0xFF10 && rune <= 0xFF19) return true; // 全角数字
+    if (rune >= 0xFF21 && rune <= 0xFF3A) return true;
+    if (rune >= 0xFF41 && rune <= 0xFF5A) return true;
+    if (rune >= 0xFF66 && rune <= 0xFF9F) return true; // 半角片假名
+    return false;
+  }
+
+  /// 单元分隔：`— = * #` 组成，或长度 ≥ 10（`----` 长线也算单元级）。
+  static bool _isUnitSeparator(String compact) {
+    if (compact.length >= 10) return true;
+    const chars = {'—', '－', '=', '*', '#'};
+    return compact.split('').every(chars.contains);
+  }
+
   static ImportDelimiter _detectDelimiter(List<String> lines) {
     var considered = 0;
     var tab = 0;
@@ -140,6 +288,8 @@ class TextTableParser {
     var comma = 0;
     for (final line in lines) {
       if (line.trim().isEmpty) continue;
+      // 分隔线与标题不是数据行，不参与分隔符统计
+      if (_classify(line.trim()).kind != _LineKind.data) continue;
       considered++;
       if (line.contains('\t')) tab++;
       if (line.contains('|')) pipe++;
@@ -213,4 +363,20 @@ class TextTableParser {
     fields.add(buffer.toString());
     return fields;
   }
+}
+
+enum _LineKind {
+  data,
+  bookHeader,
+  unitTitle,
+  sectionTitle,
+  unitSeparator,
+  sectionSeparator,
+}
+
+class _LineScan {
+  const _LineScan(this.kind, this.title);
+
+  final _LineKind kind;
+  final String? title;
 }

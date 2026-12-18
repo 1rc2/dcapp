@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../core/settings_keys.dart';
 import '../../domain/entities/word_definition.dart';
@@ -19,10 +20,55 @@ class ImportResultPage extends ConsumerStatefulWidget {
 }
 
 class _ImportResultPageState extends ConsumerState<ImportResultPage> {
+  bool _undoing = false;
+
   @override
   void initState() {
     super.initState();
     Future<void>.microtask(_maybeShowStorageNotice);
+  }
+
+  /// 撤销本次导入：软删除这一批词，复习流水与其它词不动。
+  Future<void> _undo() async {
+    final args = widget.args;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('撤销这次导入？'),
+        content: Text(
+          '会把这批写入的 ${args.result.insertedItems} 个词标记为删除，'
+          '词书里原有的词和复习记录不受影响。撤销后可以重新导入。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('撤销导入'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _undoing = true);
+    try {
+      await ref
+          .read(importCommitServiceProvider)
+          .undo(args.result.sessionId);
+      if (!mounted) return;
+      ref.invalidate(booksOverviewProvider);
+      ref.invalidate(studySummaryProvider);
+      ref.invalidate(bookOverviewProvider(args.bookId));
+      showToast(context, '已撤销这次导入');
+      context.go('/books/${args.bookId}');
+    } on Object catch (error) {
+      if (!mounted) return;
+      showToast(context, '撤销失败：$error');
+    } finally {
+      if (mounted) setState(() => _undoing = false);
+    }
   }
 
   Future<void> _maybeShowStorageNotice() async {
@@ -108,7 +154,11 @@ class _ImportResultPageState extends ConsumerState<ImportResultPage> {
             onPressed: () => context.go('/books'),
             child: const Text('返回词书列表'),
           ),
-          const SizedBox(height: 16),
+          TextButton(
+            onPressed: _undoing ? null : _undo,
+            child: Text(_undoing ? '正在撤销…' : '撤销这次导入'),
+          ),
+          const SizedBox(height: 8),
           ExpansionTile(
             title: const Text('查看导入明细', style: TextStyle(fontSize: 13)),
             children: [
