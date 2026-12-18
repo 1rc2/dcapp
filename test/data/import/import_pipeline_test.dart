@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:charset/charset.dart' as charset;
@@ -211,4 +212,44 @@ void main() {
     expect(preview.stats.unitCount, 1);
     expect(preview.ignoredLongSeparators, 2);
   });
+
+  test('PDF：解析结果进同一条预览管线，带单元与页眉词数', () async {
+    final pdfium = _pdfiumPath();
+    if (pdfium == null) {
+      markTestSkipped('本机没有 PDFium 动态库');
+      return;
+    }
+    final dir = await Directory.systemTemp.createTemp('pdf_pipe_');
+    final pdfPipeline = ImportPipeline(
+      dictionary: dictionary,
+      bookIndex: bookIndex,
+      pdfiumModulePath: pdfium,
+    );
+    final preview = await pdfPipeline.prepare(
+      ImportRequest(
+        mode: ImportMode.pdf,
+        filePath: 'test/fixtures/pdf/u1.pdf',
+        cacheDirectory: dir.path,
+        fileName: 'u1.pdf',
+      ),
+      wordBookId: 'book_1',
+    );
+
+    expect(preview.mode, ImportMode.pdf);
+    expect(preview.encoding, TextEncodingKind.pdf);
+    expect(preview.rows, hasLength(201));
+    expect(preview.declaredCount, 201);
+    expect(preview.stats.unitCount, 1);
+    expect(preview.rows.first.unitTitle, 'U1');
+    expect(preview.rows.every((row) => row.definition != null), isTrue);
+    expect(preview.rows.every((row) => row.importable), isTrue);
+    await dir.delete(recursive: true);
+  });
+}
+
+String? _pdfiumPath() {
+  final fromEnv = Platform.environment['PDFIUM_PATH'];
+  if (fromEnv != null && File(fromEnv).existsSync()) return fromEnv;
+  const built = 'build/native_assets/linux/libpdfium.so';
+  return File(built).existsSync() ? File(built).absolute.path : null;
 }

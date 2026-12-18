@@ -8,6 +8,7 @@ import '../../domain/import/import_ports.dart';
 import '../../domain/import/import_preview_builder.dart';
 import 'encoding_detector.dart';
 import 'excel_workbook_reader.dart';
+import 'pdf_word_table_parser.dart';
 import 'text_table_parser.dart';
 
 /// 导入管线：解码 → 解析 → 书内查重 → 补本地词库释义 → 预览。
@@ -24,6 +25,7 @@ class ImportPipeline {
     this.builder = const ImportPreviewBuilder(),
     this.excelReader = const ExcelWorkbookReader(),
     this.isolateThresholdBytes = 256 * 1024,
+    this.pdfiumModulePath,
   });
 
   final LocalDictionaryPort dictionary;
@@ -33,6 +35,9 @@ class ImportPipeline {
   final ImportPreviewBuilder builder;
   final ExcelWorkbookReader excelReader;
   final int isolateThresholdBytes;
+
+  /// 仅桌面测试用：显式指定 PDFium 动态库；真机走插件自带原生库。
+  final String? pdfiumModulePath;
 
   /// 硬上限：超过直接拒绝，绝不静默截断（03 文档第 8 节）。
   static const int maxTextBytes = 32 * 1024 * 1024;
@@ -68,9 +73,13 @@ class ImportPipeline {
         RowIssue(
           line: 1,
           code: ImportIssueCode.noRows,
-          message: parsed.encoding == TextEncodingKind.unknown
-              ? 'Excel 里没有解析到可导入的行。请确认第一张工作表的 A 列是单词、B 列是释义。'
-              : '没有解析到可导入的行。请检查分隔符（Tab / 竖线）与文件编码。',
+          message: switch (parsed.encoding) {
+            TextEncodingKind.unknown =>
+              'Excel 里没有解析到可导入的行。请确认第一张工作表的 A 列是单词、B 列是释义。',
+            TextEncodingKind.pdf =>
+              'PDF 里没有解析到可导入的行。请确认是文字版「序号｜单词｜释义」表格。',
+            _ => '没有解析到可导入的行。请检查分隔符（Tab / 竖线）与文件编码。',
+          },
         ),
       ]);
     }
@@ -79,12 +88,84 @@ class ImportPipeline {
   }
 
   Future<_ParsedImport> _parse(ImportRequest request) async {
+    // PDF 一律在后台 isolate 里用 PDFium 取文本层，主线程不碰解析。
+    if (request.mode == ImportMode.pdf) return _parsePdf(request);
     final size = request.bytes?.length ?? request.pastedText?.length ?? 0;
     if (request.pastedText != null || size <= isolateThresholdBytes) {
       return _parseSync(request);
     }
     return Isolate.run(() => _parseSync(request));
   }
+
+  Future<_ParsedImport> _parsePdf(ImportRequest request) async {
+    final path = request.filePath;
+    if (path == null || path.isEmpty) {
+      throw const ImportDecodeException(
+        code: ImportIssueCode.corruptFile,
+        message: '没有拿到 PDF 文件路径，请重新选择文件。',
+      );
+    }
+    final result = await PdfWordTableParser.parseInIsolate(
+      path,
+      cacheDirectory: request.cacheDirectory,
+      pdfiumModulePath: pdfiumModulePath,
+    );
+    final error = result.error;
+    if (error != null) {
+      throw ImportDecodeException(
+        code: codeForPdfError(error),
+        message: result.errorMessage ?? 'PDF 解析失败。',
+      );
+    }
+
+    final issues = <RowIssue>[
+      for (final warning in result.warnings)
+        if (!warning.startsWith('页眉声明'))
+          RowIssue(
+            line: 1,
+            code: ImportIssueCode.pdfParseWarning,
+            message: warning,
+            severity: IssueSeverity.warning,
+          ),
+    ];
+    final rows = <RawTableRow>[];
+    for (var i = 0; i < result.entries.length; i++) {
+      final entry = result.entries[i];
+      rows.add(
+        RawTableRow(
+          // 预览里的「行」用 PDF 序号，便于对照纸质书。
+          line: entry.index ?? i + 1,
+          cells: [entry.word, entry.definition],
+          raw: '${entry.word}|${entry.definition}',
+          unitIndex: entry.unitIndex,
+          unitTitle: entry.unitTitle,
+          sectionIndex: entry.sectionIndex,
+          sectionTitle: entry.sectionTitle,
+        ),
+      );
+    }
+    return _ParsedImport(
+      encoding: TextEncodingKind.pdf,
+      table: ParsedTable(
+        delimiter: ImportDelimiter.none,
+        rows: rows,
+        issues: issues,
+        skippedEmptyRows: 0,
+        headerSkipped: false,
+        declaredCount: result.stats.declaredCount,
+      ),
+    );
+  }
+
+  /// PDF 解析错误 → 导入错误码（独立函数便于单测覆盖全部分支）。
+  static ImportIssueCode codeForPdfError(PdfImportError error) => switch (error) {
+    PdfImportError.encrypted => ImportIssueCode.encryptedFile,
+    PdfImportError.pageLimit ||
+    PdfImportError.sizeLimit => ImportIssueCode.limitExceeded,
+    PdfImportError.noTextLayer => ImportIssueCode.pdfNoTextLayer,
+    PdfImportError.emptyRows => ImportIssueCode.noRows,
+    PdfImportError.corrupt => ImportIssueCode.corruptFile,
+  };
 
   Future<ImportPreview> _fillMissingDefinitions(ImportPreview preview) async {
     final missingKeys = preview.rows

@@ -9,9 +9,10 @@ import '../../domain/library/official_library.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../common/status_views.dart';
 
-/// 词书库：六本官方词书（加入/移出计划）+ 我的词书。
+/// 词书库：官方词书（加入/移出计划）+ 我的词书。
 ///
 /// 官方词书只读；移出计划只改状态，进度、错词、统计全部保留。
+/// 《28考研刘晓燕》是用户导入词表，单独标注来源，不当官方授权词库展示。
 class BookLibraryPage extends ConsumerWidget {
   const BookLibraryPage({super.key});
 
@@ -116,7 +117,7 @@ class _OfficialSection extends ConsumerWidget {
       children: [
         const _SectionTitle(title: '官方词书'),
         Text(
-          '内置 ECDICT · MIT，按词频排序；加入后只读。',
+          '内置 ECDICT · MIT；《28考研刘晓燕》为用户导入词表（非官方授权）。',
           style: TextStyle(
             fontSize: 12,
             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -124,8 +125,8 @@ class _OfficialSection extends ConsumerWidget {
         ),
         const SizedBox(height: 8),
         if (allAdded)
-          const NoticeBar(
-            message: '6 本官方词书都已加入计划。',
+          NoticeBar(
+            message: '${cards.length} 本官方词书都已加入计划。',
             severity: NoticeSeverity.info,
           ),
         for (final card in cards) ...[

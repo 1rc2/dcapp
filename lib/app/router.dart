@@ -97,6 +97,13 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => FileImportPage(bookId: state.pathParameters['bookId']!),
       ),
       GoRoute(
+        path: '/import/:bookId/pdf',
+        builder: (context, state) => FileImportPage(
+          bookId: state.pathParameters['bookId']!,
+          pdfOnly: true,
+        ),
+      ),
+      GoRoute(
         path: '/import/:bookId/preview',
         builder: (context, state) {
           final extra = state.extra;

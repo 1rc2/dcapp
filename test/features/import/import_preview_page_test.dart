@@ -89,4 +89,72 @@ void main() {
     expect(find.text('这一行不会被导入。'), findsOneWidget);
     expect(find.text('第 5 行'), findsOneWidget);
   });
+
+  testWidgets('PDF：识别条数与页眉不一致时顶部黄条提示', (tester) async {
+    final preview = ImportPreview(
+      mode: ImportMode.pdf,
+      encoding: TextEncodingKind.pdf,
+      delimiter: ImportDelimiter.none,
+      rows: const [
+        PreviewRow(
+          line: 1,
+          word: 'ambition',
+          wordKey: 'ambition',
+          definition: 'n.野心',
+          definitionSource: DefinitionSource.userImport,
+          unitTitle: 'U1',
+        ),
+        PreviewRow(
+          line: 2,
+          word: 'act',
+          wordKey: 'act',
+          definition: 'v.行动',
+          definitionSource: DefinitionSource.userImport,
+          unitTitle: 'U1',
+        ),
+        PreviewRow(
+          line: 3,
+          word: 'action',
+          wordKey: 'action',
+          definition: 'n.行为',
+          definitionSource: DefinitionSource.userImport,
+          unitTitle: 'U1',
+        ),
+      ],
+      issues: const [],
+      stats: const ImportStats(
+        totalRows: 3,
+        importableRows: 3,
+        userDefinitions: 3,
+        missingDefinitions: 0,
+        duplicateInBatch: 0,
+        duplicateInBook: 0,
+        errorRows: 0,
+        skippedEmptyRows: 0,
+        unitCount: 1,
+      ),
+      fileName: 'u1.pdf',
+      headerSkipped: false,
+      declaredCount: 205,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: ImportPreviewPage(
+            args: ImportPreviewArgs(
+              preview: preview,
+              bookId: 'book_1',
+              bookName: '我的词书',
+              existingWords: 0,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('识别 3 词，页眉标注 205 词'), findsOneWidget);
+    expect(find.textContaining('来自 PDF 文本层'), findsOneWidget);
+  });
 }

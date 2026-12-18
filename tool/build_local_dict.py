@@ -77,6 +77,12 @@ CREATE TABLE official_book_entry (
   book_id  TEXT NOT NULL REFERENCES official_book(id),
   word_key TEXT NOT NULL,
   seq      INTEGER NOT NULL,
+  word     TEXT,                           -- 该词书的展示拼写（用户导入词表用）
+  unit_index    INTEGER NOT NULL DEFAULT 0, -- 0.9：单元/小节（官方书默认单单元）
+  unit_title    TEXT,
+  section_index INTEGER NOT NULL DEFAULT 0,
+  section_title TEXT,
+  defs_json     TEXT,                      -- 该词书自己的释义（用户导入词表用）
   PRIMARY KEY (book_id, word_key)
 );
 CREATE INDEX ix_obe_book_seq ON official_book_entry(book_id, seq);

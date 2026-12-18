@@ -287,6 +287,20 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                     unitCount: _preview.stats.unitCount,
                     sectionCount: _preview.stats.sectionCount,
                   ),
+                  if (_preview.mode == ImportMode.pdf &&
+                      _preview.declaredCount != null &&
+                      _preview.declaredCount != _preview.rows.length)
+                    NoticeBar(
+                      message:
+                          '识别 ${_preview.rows.length} 词，页眉标注 ${_preview.declaredCount} 词，'
+                          '请核对是否有缺漏或重复。',
+                      severity: NoticeSeverity.warning,
+                    ),
+                  if (_preview.mode == ImportMode.pdf)
+                    const NoticeBar(
+                      message: '来自 PDF 文本层：单元按页眉识别；小节只有在页内出现标题行时才切分。',
+                      severity: NoticeSeverity.info,
+                    ),
                   if (_preview.ignoredLongSeparators > 0)
                     const NoticeBar(
                       message: '检测到长分隔线，但按规则判定为词条分隔：长线按词条分隔处理，不切分单元。',

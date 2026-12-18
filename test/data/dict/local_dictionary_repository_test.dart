@@ -80,15 +80,15 @@ void main() {
     final appDir = p.join(dir.path, 'app');
     final repository = LocalDictionaryRepository(
       directoryPath: appDir,
-      databaseName: 'dict_v2.db',
+      databaseName: 'dict_v3.db',
       factory: databaseFactoryFfi,
       assetLoader: (assetPath) async {
-        expect(assetPath, 'assets/dict/dict_v2.db');
+        expect(assetPath, 'assets/dict/dict_v3.db');
         return Uint8List.fromList(bytes);
       },
     );
 
-    expect(File(p.join(appDir, 'dict_v2.db')).existsSync(), isFalse);
+    expect(File(p.join(appDir, 'dict_v3.db')).existsSync(), isFalse);
     final found = await repository.lookup(['abandon', 'ability', 'missing']);
     expect(found['abandon'], 'v. 放弃；n. 放任');
     expect(found['ability'], 'n. 能力');
@@ -96,8 +96,8 @@ void main() {
 
     // 坏 JSON 不抛错、不返回空串，直接当作无释义
     expect(await repository.lookup(['broken']), isEmpty);
-    expect(File(p.join(appDir, 'dict_v2.db')).existsSync(), isTrue);
-    expect(File(p.join(appDir, 'dict_v2.db.tmp')).existsSync(), isFalse);
+    expect(File(p.join(appDir, 'dict_v3.db')).existsSync(), isTrue);
+    expect(File(p.join(appDir, 'dict_v3.db.tmp')).existsSync(), isFalse);
 
     expect(await repository.wordCount(), 3);
     final meta = await repository.meta();
@@ -136,8 +136,8 @@ void main() {
     await repository.close();
   });
 
-  test('随包 asset：2 万词以上、MIT、六本官方词书齐备', () async {
-    final file = File('assets/dict/dict_v2.db');
+  test('随包 asset：2 万词以上、MIT、七本官方词书齐备', () async {
+    final file = File('assets/dict/dict_v3.db');
     expect(file.existsSync(), isTrue, reason: '请先运行 tool/build_local_dict.py 生成词库');
     expect(File('assets/dict/LICENSE-ECDICT.txt').existsSync(), isTrue);
 
@@ -156,10 +156,10 @@ void main() {
     expect(found['ability'], isNotNull);
 
     final books = await repository.officialBooks();
-    expect(books.length, 6);
+    expect(books.length, 7);
     expect(
       {for (final book in books) book.title},
-      {'四级核心', '六级核心', '考研核心', '托福核心', '雅思核心', '高频核心'},
+      {'四级核心', '六级核心', '考研核心', '托福核心', '雅思核心', '高频核心', '28考研刘晓燕'},
     );
     expect(books.every((book) => book.wordCount > 3000), isTrue);
 
@@ -168,6 +168,21 @@ void main() {
     final entries = await repository.officialBookEntries(highFreq.id);
     expect(entries.length, 5000);
     expect(entries.first.definitions, isNotEmpty);
+
+    // 0.9：用户导入的《28考研刘晓燕》与六本并列，来源标注不是官方授权。
+    final liu = books.firstWhere((book) => book.id == 'official_liuxiaoyan28');
+    expect(liu.title, '28考研刘晓燕');
+    expect(liu.wordCount, 5059);
+    expect(liu.source, '用户导入 · 刘晓燕 28考研');
+    expect(liu.license, '非官方授权');
+    final liuEntries = await repository.officialBookEntries(liu.id);
+    expect(liuEntries.length, 5059);
+    expect(
+      liuEntries.map((entry) => entry.unitTitle).toSet(),
+      {for (var i = 1; i <= 18; i++) 'U$i'},
+    );
+    expect(liuEntries.where((entry) => entry.unitTitle == 'U18'), hasLength(600));
+    expect(liuEntries.first.unitTitle, 'U1');
     await repository.close();
   });
 }

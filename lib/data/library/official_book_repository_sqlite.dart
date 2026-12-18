@@ -69,7 +69,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
           sortOrder: template.sortOrder,
           wordCount: template.wordCount,
           license: template.license,
-          source: 'ECDICT',
+          source: _displaySource(template.source),
           status: status,
           userBookId: userBookId,
           learned: (stat?['learned'] as num?)?.toInt() ?? 0,
@@ -82,6 +82,10 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
     }
     return summaries;
   }
+
+  /// 卡片上的来源：ECDICT 只显示缩写，用户导入词表保留完整来源（含书名）。
+  static String _displaySource(String source) =>
+      source.startsWith('ECDICT') ? 'ECDICT' : source;
 
   Future<Map<String, Map<String, Object?>>> _progressByBook(
     Database db,
@@ -226,7 +230,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       await txn.insert('word_book', {
         'id': bookId,
         'name': template!.title,
-        'description': 'ECDICT · MIT',
+        'description': _displaySource(template.source),
         'source_book_id': sourceBookId,
         'daily_new_limit': 20,
         'daily_review_limit': 60,
@@ -248,6 +252,10 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
           'word': entry.word,
           'word_key': entry.wordKey,
           'position': itemPosition++,
+          'unit_index': entry.unitIndex,
+          'unit_title': entry.unitTitle,
+          'section_index': entry.sectionIndex,
+          'section_title': entry.sectionTitle,
           'phonetic': entry.phonetic,
           'extend': null,
           'note': null,

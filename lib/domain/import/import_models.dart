@@ -8,7 +8,8 @@ enum ImportMode {
   txt('txt'),
   xlsx('xlsx'),
   xls('xls'),
-  csv('csv');
+  csv('csv'),
+  pdf('pdf');
 
   const ImportMode(this.code);
   final String code;
@@ -32,6 +33,7 @@ enum TextEncodingKind {
   utf16Le('utf-16le'),
   utf16Be('utf-16be'),
   gbk('gbk'),
+  pdf('pdf'),
   unknown('unknown');
 
   const TextEncodingKind(this.label);
@@ -58,6 +60,8 @@ enum ImportIssueCode {
   limitExceeded('LIMIT_EXCEEDED'),
   encryptedFile('ENCRYPTED_FILE'),
   corruptFile('CORRUPT_FILE'),
+  pdfNoTextLayer('PDF_NO_TEXT_LAYER'),
+  pdfParseWarning('PDF_PARSE_WARNING'),
   cellError('CELL_ERROR');
 
   const ImportIssueCode(this.code);
@@ -124,6 +128,7 @@ class ParsedTable {
     required this.skippedEmptyRows,
     required this.headerSkipped,
     this.ignoredLongSeparators = 0,
+    this.declaredCount,
   });
 
   final ImportDelimiter delimiter;
@@ -134,6 +139,9 @@ class ParsedTable {
 
   /// 命中「每词后都跟长线」防误判时被忽略的长分隔线数量，>0 时预览页要提示。
   final int ignoredLongSeparators;
+
+  /// PDF 页眉声明的「共 N 词」；与解析条数不一致时预览页提示。
+  final int? declaredCount;
 }
 
 class DecodedText {
@@ -158,6 +166,8 @@ class ImportRequest {
     this.fileName,
     this.forcedEncoding,
     this.forcedDelimiter,
+    this.filePath,
+    this.cacheDirectory,
   });
 
   final ImportMode mode;
@@ -166,6 +176,12 @@ class ImportRequest {
   final String? fileName;
   final TextEncodingKind? forcedEncoding;
   final ImportDelimiter? forcedDelimiter;
+
+  /// PDF 走文件路径解析（在后台 isolate 里打开，不复制整份文件）。
+  final String? filePath;
+
+  /// PDFium 在 isolate 里初始化用的可写目录（通常是应用缓存目录）。
+  final String? cacheDirectory;
 }
 
 /// 预览里的一条补充释义（去重合并时保留，写入时与主释义一同落库）。
@@ -304,6 +320,7 @@ class ImportPreview {
     required this.fileName,
     required this.headerSkipped,
     this.ignoredLongSeparators = 0,
+    this.declaredCount,
   });
 
   final ImportMode mode;
@@ -316,6 +333,9 @@ class ImportPreview {
   final ImportStats stats;
   final String? fileName;
   final bool headerSkipped;
+
+  /// PDF 页眉声明的词数；解析条数对不上时预览页顶部黄条提示。
+  final int? declaredCount;
 
   /// 长线被按「词条分隔」忽略的数量；>0 时预览页明确提示。
   final int ignoredLongSeparators;
@@ -340,6 +360,7 @@ class ImportPreview {
       fileName: fileName,
       headerSkipped: headerSkipped,
       ignoredLongSeparators: ignoredLongSeparators,
+      declaredCount: declaredCount,
     );
   }
 }

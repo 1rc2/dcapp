@@ -37,6 +37,10 @@ class DictionaryEntry {
     this.phonetic,
     this.definitions = const [],
     this.freqRank,
+    this.unitIndex = 0,
+    this.unitTitle,
+    this.sectionIndex = 0,
+    this.sectionTitle,
   });
 
   final String wordKey;
@@ -47,6 +51,12 @@ class DictionaryEntry {
   final String? phonetic;
   final List<String> definitions;
   final int? freqRank;
+
+  /// 官方词书内的单元 / 小节（0.9 起；没有分组的书全为 0 / null）。
+  final int unitIndex;
+  final String? unitTitle;
+  final int sectionIndex;
+  final String? sectionTitle;
 
   String get joinedDefinition => definitions.join('；');
 }
@@ -91,8 +101,8 @@ class OfficialBookRef {
 class LocalDictionaryRepository implements LocalDictionaryPort {
   LocalDictionaryRepository({
     required this.directoryPath,
-    this.assetPath = 'assets/dict/dict_v2.db',
-    this.databaseName = 'dict_v2.db',
+    this.assetPath = 'assets/dict/dict_v3.db',
+    this.databaseName = 'dict_v3.db',
     DatabaseFactory? factory,
     Future<Uint8List> Function(String assetPath)? assetLoader,
   })  : _factory = factory,
@@ -141,9 +151,10 @@ class LocalDictionaryRepository implements LocalDictionaryPort {
     final temp = File('$databasePath.tmp');
     await temp.writeAsBytes(bytes, flush: true);
     await temp.rename(databasePath);
-    // v1 词库没有 word_norm / official_book 表，升级后清掉残留文件。
-    if (databaseName != 'dict_v1.db') {
-      final legacy = File(p.join(directoryPath, 'dict_v1.db'));
+    // 旧版本词库直接删掉，避免升级后占双份空间。
+    for (final legacyName in const ['dict_v1.db', 'dict_v2.db']) {
+      if (databaseName == legacyName) continue;
+      final legacy = File(p.join(directoryPath, legacyName));
       if (await legacy.exists()) await legacy.delete();
     }
   }
@@ -239,18 +250,37 @@ class LocalDictionaryRepository implements LocalDictionaryPort {
         .toList(growable: false);
   }
 
-  /// 某本官方词书的全部词条，按入库时的词频顺序返回。
+  /// 某本官方词书的全部词条，按入库时的顺序返回（含单元 / 小节）。
+  ///
+  /// 释义优先用这本书自己的 defs_json（用户导入词表），没有才回落到 ECDICT。
   Future<List<DictionaryEntry>> officialBookEntries(String bookId) async {
     final db = await _db;
     final rows = await db.rawQuery(
-      '''SELECT e.word_key, e.word, e.word_norm, e.phonetic, e.defs_json, e.freq_rank
+      '''SELECT e.word_key, COALESCE(obe.word, e.word) AS word, e.word_norm, e.phonetic,
+                COALESCE(obe.defs_json, e.defs_json) AS defs_json, e.freq_rank,
+                obe.unit_index, obe.unit_title, obe.section_index, obe.section_title
          FROM official_book_entry obe
          JOIN entry e ON e.word_key = obe.word_key
          WHERE obe.book_id = ?
          ORDER BY obe.seq ASC''',
       [bookId],
     );
-    return rows.map(_entryFromRow).toList(growable: false);
+    return rows
+        .map(
+          (row) => DictionaryEntry(
+            wordKey: row['word_key'] as String,
+            word: row['word'] as String,
+            wordNorm: row['word_norm'] as String?,
+            phonetic: row['phonetic'] as String?,
+            definitions: _parseDefinitions(row['defs_json'] as String?),
+            freqRank: (row['freq_rank'] as num?)?.toInt(),
+            unitIndex: (row['unit_index'] as num?)?.toInt() ?? 0,
+            unitTitle: row['unit_title'] as String?,
+            sectionIndex: (row['section_index'] as num?)?.toInt() ?? 0,
+            sectionTitle: row['section_title'] as String?,
+          ),
+        )
+        .toList(growable: false);
   }
 
   Future<DictionaryEntry?> entryByKey(String wordKey) async {

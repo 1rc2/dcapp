@@ -141,6 +141,7 @@ class EncodingDetector {
             encoding: TextEncodingKind.gbk,
           ),
         TextEncodingKind.unknown => throw const FormatException('unknown encoding'),
+        TextEncodingKind.pdf => throw const FormatException('pdf has no text encoding'),
       };
     } on FormatException {
       throw ImportDecodeException(

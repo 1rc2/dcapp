@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// 测试用小型内置词库（结构与 assets/dict/dict_v2.db 一致）。
+/// 测试用小型内置词库（结构与 assets/dict/dict_v3.db 一致）。
 ///
 /// 两本官方词书：
 ///   * 四级核心：abandon / ability / apple / banana
@@ -57,6 +57,12 @@ CREATE TABLE official_book_entry (
   book_id TEXT NOT NULL REFERENCES official_book(id),
   word_key TEXT NOT NULL,
   seq INTEGER NOT NULL,
+  word TEXT,
+  unit_index INTEGER NOT NULL DEFAULT 0,
+  unit_title TEXT,
+  section_index INTEGER NOT NULL DEFAULT 0,
+  section_title TEXT,
+  defs_json TEXT,
   PRIMARY KEY (book_id, word_key)
 );
 CREATE INDEX ix_obe_book_seq ON official_book_entry(book_id, seq);
@@ -108,7 +114,7 @@ class TestDictionary {
         'tag_rule': book.$3,
         'sort_order': book.$4,
         'word_count': book.$5.length,
-        'dict_version': '2',
+        'dict_version': '3',
         'license': 'MIT',
         'source': 'ECDICT',
         'notice': 'MIT',
@@ -122,7 +128,7 @@ class TestDictionary {
       }
     }
 
-    await db.insert('meta', {'key': 'dict_version', 'value': '2'});
+    await db.insert('meta', {'key': 'dict_version', 'value': '3'});
     await db.insert('meta', {'key': 'license', 'value': 'MIT'});
     await db.insert('meta', {'key': 'source', 'value': 'ECDICT'});
     await db.insert('meta', {'key': 'word_count', 'value': '7'});

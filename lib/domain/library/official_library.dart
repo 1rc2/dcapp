@@ -101,7 +101,7 @@ class OfficialBookAddResult {
 }
 
 abstract interface class OfficialBookRepository {
-  /// 六本官方词书 + 当前计划状态、进度、重叠提示。
+  /// 七本官方词书（含用户导入的《28考研刘晓燕》）+ 当前计划状态、进度、重叠提示。
   Future<List<OfficialBookSummary>> list();
 
   /// 加入计划：首次创建 user_book 并落词条；若曾移出则恢复同一本。

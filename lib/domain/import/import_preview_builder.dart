@@ -115,6 +115,7 @@ class ImportPreviewBuilder {
       fileName: fileName,
       headerSkipped: table.headerSkipped,
       ignoredLongSeparators: table.ignoredLongSeparators,
+      declaredCount: table.declaredCount,
     );
   }
 

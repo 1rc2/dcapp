@@ -64,7 +64,7 @@ class ImportEntryPage extends ConsumerWidget {
                 ),
               const SizedBox(height: 8),
               const Text(
-                '三种方式都会先进预览页，确认后才写入。',
+                '四种方式都会先进预览页，确认后才写入。',
                 style: TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -87,6 +87,13 @@ class ImportEntryPage extends ConsumerWidget {
                 title: 'Excel 文件',
                 subtitle: '支持 .xlsx / .xls；只读第 1 张表的 A、B 列',
                 onTap: remaining <= 0 ? null : () => context.push('/import/$bookId/file'),
+              ),
+              const SizedBox(height: 12),
+              _ModeCard(
+                icon: Icons.picture_as_pdf_outlined,
+                title: 'PDF 词表',
+                subtitle: '文字版 PDF（序号｜单词｜释义）；扫描件不支持',
+                onTap: remaining <= 0 ? null : () => context.push('/import/$bookId/pdf'),
               ),
               const SizedBox(height: 24),
               Text(

@@ -31,7 +31,7 @@ void main() {
   });
 
   test('2 万词词库：冷启动首次搜索 < 300ms，后续单次 ≤ 150ms', () async {
-    final asset = File(p.join('assets', 'dict', 'dict_v2.db'));
+    final asset = File(p.join('assets', 'dict', 'dict_v3.db'));
     expect(asset.existsSync(), isTrue);
     final bytes = Uint8List.fromList(await asset.readAsBytes());
     final dictionary = LocalDictionaryRepository(
