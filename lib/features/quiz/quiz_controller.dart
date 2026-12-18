@@ -67,16 +67,23 @@ class QuizController extends ChangeNotifier {
   bool get canAnswer => phase == QuizPhase.question && !_submitting;
 
   StudyCard? get card => session?.current;
+
+  /// 反馈阶段继续用「已作答的那张卡」渲染题面。
+  ///
+  /// session.submit 提交后游标已经前进，直接读 [card] 会把下一题的题干
+  /// 套在本题的选项和解析上（看义选词会出现「释义是下一个词」的错位）。
+  StudyCard? get displayCard =>
+      phase == QuizPhase.feedback ? (lastAnswer?.card ?? card) : card;
   int get answered => session?.answeredCount ?? 0;
   int get total => session?.total ?? 0;
   int get progressIndex => (answered + (phase == QuizPhase.feedback ? 0 : 1))
       .clamp(1, total == 0 ? 1 : total)
       .toInt();
-  bool get isListening => card?.type == QuestionType.listening;
+  bool get isListening => displayCard?.type == QuestionType.listening;
 
-  bool get isSpelling => card?.type == QuestionType.spelling;
+  bool get isSpelling => displayCard?.type == QuestionType.spelling;
 
-  String get questionLabel => switch (card?.type) {
+  String get questionLabel => switch (displayCard?.type) {
     QuestionType.wordToDefinition => '看词选义',
     QuestionType.definitionToWord => '看义选词',
     QuestionType.listening => '听音选词',
@@ -128,7 +135,7 @@ class QuizController extends ChangeNotifier {
           _fail('今天没有错词需要重练。');
           return;
         }
-        _pool = _withDefinitions(source);
+        _pool = _uniqueWords(_withDefinitions(source));
       } else {
         // 每日复习上限：到量后当天不再推复习，剩下的名额才给新词，
         // 这样「休假一周回来」不会一次面对几百个到期词。
@@ -154,7 +161,9 @@ class QuizController extends ChangeNotifier {
         for (final item in [...due, ...newWords]) {
           merged.putIfAbsent(item.id, () => item);
         }
-        _pool = _withDefinitions(merged.values.toList(growable: false));
+        _pool = _uniqueWords(
+          _withDefinitions(merged.values.toList(growable: false)),
+        );
         if (sourceIsEmpty(due, newWords)) {
           _fail(
             _emptyQueueMessage(
@@ -208,6 +217,18 @@ class QuizController extends ChangeNotifier {
           '计划页可以调高「复习上限」，或明天再来。';
     }
     return '今天没有要背的词了。要么明天的任务还没到，要么词书里的词都学完了。';
+  }
+
+  /// 同一本书里理论上不会出现两个同词条；防御性按 word_key 去重，
+  /// 避免导入历史数据残留让同一个词在一局里出两次。
+  List<WordItem> _uniqueWords(List<WordItem> items) {
+    final seen = <String>{};
+    final result = <WordItem>[];
+    for (final item in items) {
+      final key = item.wordKey.isNotEmpty ? item.wordKey : item.word.toLowerCase();
+      if (seen.add(key)) result.add(item);
+    }
+    return List.unmodifiable(result);
   }
 
   List<WordItem> _withDefinitions(List<WordItem> items) => items

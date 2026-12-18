@@ -176,6 +176,33 @@ void main() {
       expect(session.current!.item.id, 'w2');
     });
 
+    test('回炉卡插在 8 张之后，且本局只多这一张', () {
+      final session = StudySession([
+        for (var i = 0; i < 20; i++) makeCard('w$i'),
+      ]);
+      final first = session.current!;
+      session.submit(
+        correct: true,
+        elapsed: const Duration(seconds: 1),
+        reviewedAt: DateTime(2026, 12, 16, 10),
+      );
+      session.requeue(first);
+
+      expect(session.total, 21);
+      expect(session.hasAnswered(first.item.id), isFalse);
+
+      // 再答 8 张，第 9 张就是回炉卡（不是第 9 张之外的某个位置）。
+      for (var i = 1; i <= 8; i++) {
+        session.submit(
+          correct: true,
+          elapsed: const Duration(seconds: 1),
+          reviewedAt: DateTime(2026, 12, 16, 10, i),
+        );
+      }
+      expect(session.current!.item.id, first.item.id);
+      expect(session.cards.where((c) => c.item.id == first.item.id), hasLength(2));
+    });
+
     test('会话结束后继续提交会抛错', () {
       final session = StudySession([makeCard('w1')]);
       session.submit(

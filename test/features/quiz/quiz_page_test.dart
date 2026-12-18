@@ -232,9 +232,74 @@ void main() {
     expect(find.textContaining('答错了'), findsOneWidget);
     expect(find.text('这个词已加入错词本，明天会再出现。'), findsOneWidget);
 
+    // 回归：反馈阶段题面必须还是「已作答的那道题」。
+    // 旧实现 session.submit 后游标已前进，题干会变成下一题的词（截图里
+    // action 显示成 actor 的释义），而选项和解析仍是本题的。
+    expect(find.text('word0'), findsOneWidget);
+    // 选项里仍有「释义0」，解析区再显示一次，所以是两处。
+    expect(find.text('释义0'), findsNWidgets(2));
+    expect(find.text('word1'), findsNothing);
+
     // 反馈态下再点另一个选项，不会重复判定
     await tester.tap(find.byKey(const ValueKey('option-释义2')));
     await tester.pumpAndSettle();
     expect(committer.calls, [false]);
+  });
+
+  testWidgets('同一本书里重复 word_key 的词一局只出一次', (tester) async {
+    final book = WordBook(
+      id: 'book_1',
+      name: '测试词书',
+      dailyNewLimit: 20,
+      createdAt: DateTime(2026, 1, 1),
+      updatedAt: DateTime(2026, 1, 1),
+    );
+    WordItem item(String id, String word) => WordItem(
+          id: id,
+          wordBookId: 'book_1',
+          word: word,
+          wordKey: word.toLowerCase(),
+          createdAt: DateTime(2026, 1, 1),
+          updatedAt: DateTime(2026, 1, 1),
+          definitions: [
+            WordDefinition(
+              id: 'd_$id',
+              wordItemId: id,
+              text: '释义 $word',
+              source: DefinitionSource.userImport,
+              position: 0,
+              createdAt: DateTime(2026, 1, 1),
+              updatedAt: DateTime(2026, 1, 1),
+            ),
+          ],
+        );
+    // 第 5 条是 action 的历史残留，word_key 与第 1 条相同。
+    final items = [
+      item('a', 'action'),
+      item('b', 'actor'),
+      item('c', 'actual'),
+      item('d', 'behave'),
+      item('dup', 'action'),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          studyOverviewRepositoryProvider.overrideWithValue(_FakeOverview(book, 5)),
+          wordItemRepositoryProvider.overrideWithValue(_FakeItems(items)),
+          reviewCommitServiceProvider.overrideWithValue(_FakeCommitter()),
+          speechServiceProvider.overrideWithValue(_NoSpeech()),
+          clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 16, 10))),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const QuizPage(bookId: 'book_1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1/4'), findsOneWidget);
+    expect(find.text('action'), findsOneWidget);
   });
 }

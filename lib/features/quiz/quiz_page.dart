@@ -250,7 +250,7 @@ class _QuizPageState extends ConsumerState<QuizPage>
         const SizedBox(height: 20),
         if (controller.isSpelling)
           _SpellingInput(
-            key: ValueKey('spell-${controller.card?.item.id}'),
+            key: ValueKey('spell-${controller.displayCard?.item.id}'),
             controller: controller,
           )
         else
@@ -308,7 +308,7 @@ class _QuestionContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final card = controller.card!;
+    final card = controller.displayCard ?? controller.card!;
     final scheme = Theme.of(context).colorScheme;
     if (card.type == QuestionType.listening) {
       return Column(
