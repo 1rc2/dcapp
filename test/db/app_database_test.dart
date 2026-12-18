@@ -23,13 +23,13 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('全新安装：直接执行当前基线，12 张表、无历史遗留列', () async {
+  test('全新安装：直接执行当前基线，14 张表、无历史遗留列', () async {
     final path = dbPath('fresh.db');
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 10);
-    expect(schemaVersion, 10);
+    expect(await db.getVersion(), 11);
+    expect(schemaVersion, 11);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -42,7 +42,9 @@ void main() {
       'ai_test_record',
       'app_setting',
       'app_settings',
+      'chat_message',
       'import_session',
+      'reading_test_record',
       'review_log',
       'session_word_result',
       'word_book',
@@ -104,6 +106,28 @@ void main() {
       containsAll(['source_book_id', 'state', 'daily_review_limit']),
     );
 
+    // v11：AI 对话与阅读测试记录，都不含调度字段。
+    final chatColumns = (await db.rawQuery(
+      'PRAGMA table_info(chat_message)',
+    )).map((r) => r['name']).toSet();
+    expect(chatColumns, containsAll(['id', 'thread_id', 'role', 'content', 'state']));
+    final readingColumns = (await db.rawQuery(
+      'PRAGMA table_info(reading_test_record)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      readingColumns,
+      containsAll([
+        'word_ids',
+        'passage',
+        'questions_json',
+        'answers_json',
+        'score',
+        'prompt_version',
+        'duration_ms',
+      ]),
+    );
+    expect(readingColumns, isNot(contains('is_wrong')));
+
     // 不再使用版本戳文件，版本以 PRAGMA user_version 为准
     expect(await File('$path.schema').exists(), isFalse);
     expect(await Directory(p.join(dir.path, 'backups')).exists(), isFalse);
@@ -127,7 +151,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 10);
+    expect(await reopened.getVersion(), 11);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -145,7 +169,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 10);
+    expect(await db.getVersion(), 11);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -188,7 +212,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 10);
+    expect(await restored.getVersion(), 11);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -281,7 +305,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 11');
+    await raw.execute('PRAGMA user_version = 12');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -291,12 +315,12 @@ void main() {
       throwsA(
         isA<DatabaseFailure>()
             .having((e) => e.message, 'message', contains('升级 App'))
-            .having((e) => e.message, 'message', contains('v10')),
+            .having((e) => e.message, 'message', contains('v11')),
       ),
     );
   });
 
-  test('v4 库增量升级到 v10：补齐列与结算/偏好表，旧数据保留', () async {
+  test('v4 库增量升级到 v11：补齐列与结算/偏好表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -337,7 +361,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 10);
+    expect(await db.getVersion(), 11);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',

@@ -15,7 +15,8 @@ class EditDefinitionSheet extends ConsumerStatefulWidget {
   final WordItem item;
 
   @override
-  ConsumerState<EditDefinitionSheet> createState() => _EditDefinitionSheetState();
+  ConsumerState<EditDefinitionSheet> createState() =>
+      _EditDefinitionSheetState();
 }
 
 class _EditDefinitionSheetState extends ConsumerState<EditDefinitionSheet> {
@@ -26,7 +27,9 @@ class _EditDefinitionSheetState extends ConsumerState<EditDefinitionSheet> {
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: widget.item.primaryDefinition?.text ?? '');
+    _controller = TextEditingController(
+      text: widget.item.primaryDefinition?.text ?? '',
+    );
   }
 
   @override
@@ -64,7 +67,9 @@ class _EditDefinitionSheetState extends ConsumerState<EditDefinitionSheet> {
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
       Navigator.pop(context, true);
-      messenger.showSnackBar(const SnackBar(content: Text('已保存。这条已标记为「我导入」并加粗。')));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('已保存。这条已标记为「我导入」并加粗。')),
+      );
     } on ValidationFailure catch (failure) {
       if (mounted) setState(() => _error = failure.message);
     } on Object catch (error) {
@@ -82,13 +87,17 @@ class _EditDefinitionSheetState extends ConsumerState<EditDefinitionSheet> {
       builder: (context) => AlertDialog(
         title: Text(isPrimary ? '删除主释义？' : '删除这条释义？'),
         content: Text(
-          isPrimary
-              ? '删除后这个词就没有你的释义了，若还有词库释义会自动升为主位。'
-              : '删除后该条释义不再展示。',
+          isPrimary ? '删除后这个词就没有你的释义了，若还有词库释义会自动升为主位。' : '删除后该条释义不再展示。',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
         ],
       ),
     );
@@ -100,103 +109,159 @@ class _EditDefinitionSheetState extends ConsumerState<EditDefinitionSheet> {
     messenger.showSnackBar(const SnackBar(content: Text('已删除这条释义')));
   }
 
+  String get _initialText => widget.item.primaryDefinition?.text ?? '';
+
+  /// 有未保存的修改时，返回/取消都要确认，避免误触丢内容。
+  bool get _dirty => _controller.text.trim() != _initialText.trim();
+
+  Future<void> _requestClose() async {
+    if (!_dirty) {
+      Navigator.pop(context);
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('放弃未保存的修改？'),
+        content: const Text('这条释义还没保存，返回后会丢失。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('继续编辑'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('放弃'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
     final primary = item.primaryDefinition;
     final supplements = item.supplementaryDefinitions;
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 16,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(item.word, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                ),
-                if (item.phonetic != null)
-                  Text(
-                    '/${item.phonetic}/',
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    return PopScope(
+      canPop: !_dirty || _saving,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _requestClose();
+      },
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 16,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      item.word,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                const Text('主释义', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(width: 8),
-                if (primary != null) SourceTag(source: primary.source) else const Text('缺失'),
-                const Spacer(),
-                if (primary != null)
-                  IconButton(
-                    tooltip: '删除主释义',
-                    onPressed: () => _delete(primary),
-                    icon: const Icon(Icons.delete_outline, size: 20),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _controller,
-              maxLines: 3,
-              maxLength: 200,
-              decoration: InputDecoration(
-                hintText: '例如：v.抛弃，放弃',
-                errorText: _error,
-                counterText: '${_controller.text.runes.length}/200',
+                  if (item.phonetic != null)
+                    Text(
+                      '/${item.phonetic}/',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
               ),
-              onChanged: (_) => setState(() {}),
-            ),
-            if (supplements.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              const Text('补充释义（只读，可删除）', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 6),
-              for (final supplement in supplements)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(supplement.text, style: const TextStyle(fontSize: 13)),
-                  subtitle: SourceTag(source: supplement.source),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => _delete(supplement),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  const Text(
+                    '主释义',
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
+                  const SizedBox(width: 8),
+                  if (primary != null)
+                    SourceTag(source: primary.source)
+                  else
+                    const Text('缺失'),
+                  const Spacer(),
+                  if (primary != null)
+                    IconButton(
+                      tooltip: '删除主释义',
+                      onPressed: () => _delete(primary),
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _controller,
+                maxLines: 3,
+                maxLength: 200,
+                decoration: InputDecoration(
+                  hintText: '例如：v.抛弃，放弃',
+                  errorText: _error,
+                  counterText: '${_controller.text.runes.length}/200',
                 ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _saving ? null : () => Navigator.pop(context),
-                    child: const Text('取消'),
+                onChanged: (_) => setState(() {}),
+              ),
+              if (supplements.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  '补充释义（只读，可删除）',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                for (final supplement in supplements)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      supplement.text,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    subtitle: SourceTag(source: supplement.source),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => _delete(supplement),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: _saving ? null : _save,
-                    child: _saving
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('保存'),
-                  ),
-                ),
               ],
-            ),
-          ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _saving ? null : _requestClose,
+                      child: const Text('取消'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _saving ? null : _save,
+                      child: _saving
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('保存'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

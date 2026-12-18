@@ -48,12 +48,22 @@ final booksOverviewProvider = FutureProvider.autoDispose<List<BookOverview>>((
   return repository.bookOverviews(now: ref.watch(clockProvider).now());
 });
 
+/// 词书库「我的词书」：包含已移出计划的词书，便于重新加入（AC-2340 类比）。
+final libraryBooksOverviewProvider =
+    FutureProvider.autoDispose<List<BookOverview>>((ref) async {
+      final repository = ref.watch(studyOverviewRepositoryProvider);
+      return repository.bookOverviews(
+        now: ref.watch(clockProvider).now(),
+        includeRemoved: true,
+      );
+    });
+
 /// 词书库：六本官方词书的计划状态、进度与重叠提示。
 final officialBookCardsProvider =
     FutureProvider.autoDispose<List<OfficialBookSummary>>((ref) async {
-  final repository = await ref.watch(officialBookRepositoryProvider.future);
-  return repository.list();
-});
+      final repository = await ref.watch(officialBookRepositoryProvider.future);
+      return repository.list();
+    });
 
 final bookOverviewProvider = FutureProvider.autoDispose
     .family<BookOverview?, String>((ref, bookId) async {
@@ -119,12 +129,8 @@ final appSettingsProvider = FutureProvider.autoDispose<AppSettingsSnapshot>((
       SettingKeys.storageNoticeShown,
       fallback: false,
     ),
-    ttsEnabled: await settings.readBool(
-      SettingKeys.ttsEnabled,
-      fallback: true,
-    ),
-    ttsRate:
-        double.tryParse(await settings.read('tts.rate') ?? '') ?? 0.45,
+    ttsEnabled: await settings.readBool(SettingKeys.ttsEnabled, fallback: true),
+    ttsRate: double.tryParse(await settings.read('tts.rate') ?? '') ?? 0.45,
     ttsLocale: await settings.read('tts.voice_locale') ?? 'en-US',
   );
 });

@@ -315,7 +315,7 @@ class _BookCard extends ConsumerWidget {
                               value: 'export',
                               child: Text('导出 TXT'),
                             ),
-                            PopupMenuItem(value: 'delete', child: Text('删除词书')),
+                            PopupMenuItem(value: 'delete', child: Text('彻底删除')),
                           ],
                   ),
                 ],
@@ -428,13 +428,13 @@ class _BookCard extends ConsumerWidget {
           ),
         );
         if (confirmed != true) return;
-        final repository = await ref.read(
-          officialBookRepositoryProvider.future,
-        );
-        await repository.removeFromPlan(overview.book.id);
+        await ref
+            .read(wordBookRepositoryProvider)
+            .setPlanState(overview.book.id, inPlan: false);
         ref.invalidate(booksOverviewProvider);
         ref.invalidate(officialBookCardsProvider);
         ref.invalidate(studySummaryProvider);
+        ref.invalidate(libraryBooksOverviewProvider);
         if (context.mounted) {
           showToast(context, '已移出《${overview.book.name}》，进度已保留');
         }
@@ -442,7 +442,7 @@ class _BookCard extends ConsumerWidget {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: Text('删除「${overview.book.name}」？'),
+            title: Text('彻底删除「${overview.book.name}」？'),
             content: Text(
               '这本词书的 ${overview.stats.total} 个单词、学习进度和统计会一起删除，无法恢复。建议先导出备份。',
             ),

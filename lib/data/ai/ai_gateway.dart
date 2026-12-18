@@ -122,7 +122,11 @@ class AiGateway {
           return _parseSuccess(response.body);
         }
 
-        final error = _mapHttpError(response, apiKey, model);
+        final error = AiGateway.mapHttpError(
+          response: response,
+          apiKey: apiKey,
+          model: model,
+        );
         final body = response.body.toLowerCase();
 
         // 少数模型/网关不认 response_format，降级重试一次纯文本模式
@@ -146,7 +150,11 @@ class AiGateway {
         if (attempt >= maxAttempts) throw error;
         await _sleepBeforeRetry(attempt, null);
       } on http.ClientException catch (e) {
-        final error = _clientFailure(e.message, apiKey, attempt);
+        final error = AiGateway.clientFailure(
+          raw: e.message,
+          apiKey: apiKey,
+          attempt: attempt,
+        );
         if (!error.retryable || attempt >= maxAttempts) throw error;
         await _sleepBeforeRetry(attempt, null);
       } on HandshakeException catch (e) {
@@ -155,7 +163,7 @@ class AiGateway {
           message: '安全连接失败，检查系统时间或代理证书。',
           retryable: false,
           attempts: attempt,
-          rawBody: _sanitize(e.message, apiKey),
+          rawBody: AiGateway.sanitize(e.message, apiKey),
         );
       } on SocketException catch (e) {
         final error = AiCallException(
@@ -163,7 +171,7 @@ class AiGateway {
           message: '网络不可达，检查网络或代理设置。',
           retryable: true,
           attempts: attempt,
-          rawBody: _sanitize(e.message, apiKey),
+          rawBody: AiGateway.sanitize(e.message, apiKey),
         );
         if (attempt >= maxAttempts) throw error;
         await _sleepBeforeRetry(attempt, null);
@@ -219,14 +227,16 @@ class AiGateway {
   }
 
   /// HTTP 状态码 → 失败分类（严格对齐 06 文档 A1.4 的文案）。
-  AiCallException _mapHttpError(
-    http.Response response,
-    String apiKey,
-    String model,
-  ) {
+  ///
+  /// 公开给流式客户端复用，保证「测试连接 / 对话 / 阅读测试」三处文案一致。
+  static AiCallException mapHttpError({
+    required http.Response response,
+    required String apiKey,
+    required String model,
+  }) {
     final status = response.statusCode;
     final body = response.body;
-    final detail = _shorten(_extractErrorMessage(body) ?? '');
+    final detail = _shorten(extractErrorMessage(body) ?? '');
     final lower = '$detail ${body.toLowerCase()}';
 
     bool has(List<String> keys) => keys.any(lower.contains);
@@ -300,13 +310,17 @@ class AiGateway {
       message: detail.isEmpty ? message : '$message（$detail）',
       retryable: retryable,
       statusCode: status,
-      rawBody: _sanitize(body, apiKey),
+      rawBody: sanitize(body, apiKey),
     );
   }
 
   /// 连接层异常：TLS/证书 与 DNS/Socket 必须区分，否则用户不知道该改系统时间
   /// 还是改网络。
-  AiCallException _clientFailure(String raw, String apiKey, int attempt) {
+  static AiCallException clientFailure({
+    required String raw,
+    required String apiKey,
+    int attempt = 1,
+  }) {
     final lower = raw.toLowerCase();
     final tls =
         lower.contains('handshake') ||
@@ -318,7 +332,7 @@ class AiGateway {
       message: tls ? '安全连接失败，检查系统时间或代理证书。' : '网络不可达，检查网络或代理设置。',
       retryable: !tls,
       attempts: attempt,
-      rawBody: _sanitize(raw, apiKey),
+      rawBody: sanitize(raw, apiKey),
     );
   }
 
@@ -339,7 +353,7 @@ class AiGateway {
   static String _trimSlash(String value) =>
       value.endsWith('/') ? value.substring(0, value.length - 1) : value;
 
-  static String? _extractErrorMessage(String body) {
+  static String? extractErrorMessage(String body) {
     try {
       final decoded = jsonDecode(body);
       if (decoded is Map) {
@@ -356,7 +370,7 @@ class AiGateway {
   }
 
   /// 日志/异常文本脱敏：Key 与 Authorization 头都不能原样出现。
-  static String _sanitize(String text, String apiKey) {
+  static String sanitize(String text, String apiKey) {
     var result = text;
     if (apiKey.isNotEmpty) {
       result = result.replaceAll(apiKey, '***');

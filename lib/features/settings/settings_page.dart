@@ -13,7 +13,7 @@ import '../../core/settings_keys.dart';
 import '../../domain/entities/word_definition.dart';
 import '../../domain/reminder/reminder_settings.dart';
 import '../../platform/files/export_saver.dart';
-import '../ai/ai_guide.dart';
+import '../ai/ai_tools_section.dart';
 import '../common/status_views.dart';
 
 /// P09 设置：释义加粗、AI（置灰）、备份、词库许可与关于。
@@ -198,8 +198,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 onTap: () => context.push('/settings/learning'),
               ),
               const Divider(height: 24),
-              const _SectionTitle('AI 检验'),
-              _AiSection(availability: ref.watch(aiAvailabilityProvider)),
+              const _SectionTitle('AI 工具'),
+              const _AiToolsSlot(),
               const Divider(height: 24),
               const _SectionTitle('备份与恢复'),
               ListTile(
@@ -334,68 +334,25 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 }
 
-/// AI 区：没有可用配置时只做引导，不发起任何请求。
-class _AiSection extends ConsumerWidget {
-  const _AiSection({required this.availability});
-
-  final AsyncValue<AiAvailability> availability;
+/// AI 工具槽位：配置还在读时只占一行，不闪整块骨架。
+class _AiToolsSlot extends ConsumerWidget {
+  const _AiToolsSlot();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final value = availability.asData?.value;
-    final configured = value?.configured ?? false;
-    final needsReentry = value?.needsReentry ?? false;
-    final subtitle = switch (value) {
-      null => '正在读取配置…',
-      AiAvailability(config: null) => '未配置。配好之后才能用 AI 出题、评分、诊断；不配也能正常背单词。',
-      AiAvailability(:final config?) when configured =>
-        '${config.displayName} · ${config.model}',
-      AiAvailability(:final config?) =>
-        needsReentry
-            ? '${config.displayName} 的密钥读取失败，请重新填写。'
-            : '${config.displayName} 已填写，但本机还没有保存 Key。',
-    };
-
-    return Column(
-      children: [
-        ListTile(
-          leading: const Icon(Icons.key_outlined),
-          title: const Text('AI 服务商'),
-          subtitle: Text(subtitle),
-          trailing: TextButton(
-            onPressed: () => context.push('/settings/ai'),
-            child: Text(configured ? '修改' : '去配置'),
-          ),
-          onTap: () async {
-            await context.push('/settings/ai');
-            ref.invalidate(aiAvailabilityProvider);
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.auto_awesome_outlined),
-          title: const Text('AI 出题 / 掌握度 / 诊断'),
-          subtitle: Text(
-            configured
-                ? '服务商已就绪。AI 检验的答题界面在 0.4.0 开放，本轮先保证配置真实可用。'
-                : '需要先配置 AI 服务商；不配也能正常背单词。',
-          ),
-          trailing: configured ? null : const Text('未启用'),
-          onTap: () async {
-            final ok = await requireAiConfigured(
-              context,
-              ref,
-              action: '用 AI 检验',
-            );
-            if (ok && context.mounted) {
-              showToast(context, 'AI 配置已就绪，出题界面会在 0.4.0 开放。');
-            }
-          },
-        ),
-      ],
-    );
+    final availability = ref.watch(aiAvailabilityProvider).asData?.value;
+    if (availability == null) {
+      return const ListTile(
+        leading: Icon(Icons.auto_awesome_outlined),
+        title: Text('AI 工具'),
+        subtitle: Text('正在读取 AI 配置…'),
+      );
+    }
+    return AiToolsSection(availability: availability);
   }
 }
 
+/// AI 区：没有可用配置时只做引导，不发起任何请求。
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle(this.text);
 

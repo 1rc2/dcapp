@@ -43,6 +43,9 @@ class _FakeBooks implements WordBookRepository {
   Future<void> softDelete(String id) async {}
 
   @override
+  Future<void> setPlanState(String id, {required bool inPlan}) async {}
+
+  @override
   Future<BookStats> stats(String bookId) async =>
       const BookStats(total: 0, learned: 0, dueToday: 0, mastered: 0);
 }
@@ -54,7 +57,9 @@ void main() {
       ProviderScope(
         overrides: [
           wordBookRepositoryProvider.overrideWithValue(books),
-          clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 16, 10))),
+          clockProvider.overrideWithValue(
+            FixedClock(DateTime(2026, 12, 16, 10)),
+          ),
           idGeneratorProvider.overrideWithValue(SequentialIdGenerator('book')),
         ],
         child: MaterialApp(
@@ -64,7 +69,8 @@ void main() {
                 child: ElevatedButton(
                   onPressed: () => showDialog<void>(
                     context: context,
-                    builder: (_) => const CreateBookDialog(existingNames: ['考研核心']),
+                    builder: (_) =>
+                        const CreateBookDialog(existingNames: ['考研核心']),
                   ),
                   child: const Text('打开'),
                 ),

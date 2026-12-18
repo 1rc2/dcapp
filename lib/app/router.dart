@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../features/ai/ai_config_page.dart';
+import '../features/ai/ai_home_page.dart';
+import '../features/ai/chat_page.dart';
+import '../features/ai/reading_test_page.dart';
 import '../features/books/book_detail_page.dart';
 import '../features/books/books_page.dart';
 import '../features/import/file_import_page.dart';
@@ -34,6 +37,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/books', builder: (context, state) => const BooksPage()),
           GoRoute(path: '/plan', builder: (context, state) => const PlanPage()),
           GoRoute(path: '/stats', builder: (context, state) => const StatsPage()),
+          GoRoute(path: '/ai', builder: (context, state) => const AiHomePage()),
         ],
       ),
       GoRoute(
@@ -50,6 +54,19 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
       GoRoute(path: '/settings/ai', builder: (context, state) => const AiConfigPage()),
+      GoRoute(
+        path: '/ai/chat',
+        builder: (context, state) => ChatPage(
+          wordId: state.uri.queryParameters['wordId'],
+          bookId: state.uri.queryParameters['bookId'],
+        ),
+      ),
+      GoRoute(
+        path: '/ai/reading',
+        builder: (context, state) => ReadingTestPage(
+          bookId: state.uri.queryParameters['bookId'],
+        ),
+      ),
       GoRoute(
         path: '/settings/learning',
         builder: (context, state) => const LearningPreferencesPage(),
@@ -124,11 +141,7 @@ class _TabShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final index = location.startsWith('/plan')
-        ? 1
-        : location.startsWith('/stats')
-            ? 2
-            : 0;
+    final index = tabIndexFor(location);
     return Scaffold(
       body: child,
       bottomNavigationBar: NavigationBar(
@@ -141,12 +154,15 @@ class _TabShell extends StatelessWidget {
               context.go('/plan');
             case 2:
               context.go('/stats');
+            case 3:
+              context.go('/ai');
           }
         },
         destinations: const [
           NavigationDestination(icon: Icon(Icons.menu_book_outlined), label: '词书'),
           NavigationDestination(icon: Icon(Icons.event_note_outlined), label: '计划'),
           NavigationDestination(icon: Icon(Icons.bar_chart_outlined), label: '统计'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), label: 'AI'),
         ],
       ),
     );

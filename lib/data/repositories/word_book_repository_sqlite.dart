@@ -11,9 +11,9 @@ class SqliteWordBookRepository implements WordBookRepository {
     required AppDatabase database,
     required IdGenerator ids,
     Clock clock = const SystemClock(),
-  })  : _database = database,
-        _ids = ids,
-        _clock = clock;
+  }) : _database = database,
+       _ids = ids,
+       _clock = clock;
 
   final AppDatabase _database;
   final IdGenerator _ids;
@@ -26,11 +26,9 @@ class SqliteWordBookRepository implements WordBookRepository {
   @override
   Future<List<WordBook>> listBooks({bool includeDeleted = false}) async {
     final db = await _database.database;
-    final rows = await db.rawQuery(
-      '''SELECT $_columns FROM word_book
+    final rows = await db.rawQuery('''SELECT $_columns FROM word_book
          ${includeDeleted ? '' : 'WHERE deleted_at IS NULL'}
-         ORDER BY sort_order ASC, updated_at DESC''',
-    );
+         ORDER BY sort_order ASC, updated_at DESC''');
     return rows.map(_fromRow).toList(growable: false);
   }
 
@@ -130,7 +128,8 @@ class SqliteWordBookRepository implements WordBookRepository {
       limit: 1,
     );
     if (rows.isEmpty) return;
-    if (rows.first['source_book_id'] != null && rows.first['state'] != 'removed') {
+    if (rows.first['source_book_id'] != null &&
+        rows.first['state'] != 'removed') {
       throw const ValidationFailure('官方词书请先移出计划，再删除。');
     }
     final now = _clock.now().millisecondsSinceEpoch;
@@ -140,6 +139,23 @@ class SqliteWordBookRepository implements WordBookRepository {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  @override
+  Future<void> setPlanState(String id, {required bool inPlan}) async {
+    final db = await _database.database;
+    final affected = await db.update(
+      'word_book',
+      {
+        'state': inPlan ? BookState.active.dbValue : BookState.removed.dbValue,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+    );
+    if (affected == 0) {
+      throw const ValidationFailure('词书不存在或已删除。');
+    }
   }
 
   @override
@@ -177,11 +193,17 @@ class SqliteWordBookRepository implements WordBookRepository {
       dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
       state: BookState.fromDb(row['state'] as String?),
-      createdAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num?)?.toInt() ?? 0),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch((row['updated_at'] as num?)?.toInt() ?? 0),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['created_at'] as num?)?.toInt() ?? 0,
+      ),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['updated_at'] as num?)?.toInt() ?? 0,
+      ),
       deletedAt: row['deleted_at'] == null
           ? null
-          : DateTime.fromMillisecondsSinceEpoch((row['deleted_at'] as num).toInt()),
+          : DateTime.fromMillisecondsSinceEpoch(
+              (row['deleted_at'] as num).toInt(),
+            ),
     );
   }
 }

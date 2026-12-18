@@ -48,7 +48,7 @@ class BookDetailPage extends ConsumerWidget {
                       PopupMenuItem(value: 'ai', child: Text('AI 检验')),
                       PopupMenuItem(value: 'rename', child: Text('重命名')),
                       PopupMenuItem(value: 'export', child: Text('导出 TXT')),
-                      PopupMenuItem(value: 'delete', child: Text('删除词书')),
+                      PopupMenuItem(value: 'delete', child: Text('彻底删除')),
                     ],
             ),
         ],
@@ -96,7 +96,7 @@ class BookDetailPage extends ConsumerWidget {
       case 'ai':
         final ok = await requireAiConfigured(context, ref, action: '用 AI 检验');
         if (ok && context.mounted) {
-          showToast(context, 'AI 配置已就绪，出题界面会在 0.4.0 开放。');
+          showToast(context, 'AI 检验还在开发中；可以先在词条右侧用「问 AI」或去设置里用「AI 阅读测试」。');
         }
       case 'rename':
         final controller = TextEditingController(text: overview.book.name);
@@ -174,13 +174,13 @@ class BookDetailPage extends ConsumerWidget {
           ),
         );
         if (confirmed != true) return;
-        final repository = await ref.read(
-          officialBookRepositoryProvider.future,
-        );
-        await repository.removeFromPlan(bookId);
+        await ref
+            .read(wordBookRepositoryProvider)
+            .setPlanState(bookId, inPlan: false);
         ref.invalidate(booksOverviewProvider);
         ref.invalidate(officialBookCardsProvider);
         ref.invalidate(studySummaryProvider);
+        ref.invalidate(libraryBooksOverviewProvider);
         if (context.mounted) {
           context.go('/books');
           showToast(context, '已移出《${overview.book.name}》，进度已保留');
@@ -189,7 +189,7 @@ class BookDetailPage extends ConsumerWidget {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: Text('删除「${overview.book.name}」？'),
+            title: Text('彻底删除「${overview.book.name}」？'),
             content: Text(
               '这本词书的 ${overview.stats.total} 个单词、学习进度和统计会一起删除，无法恢复。',
             ),
@@ -691,6 +691,16 @@ class _WordListState extends ConsumerState<_WordList> {
                                         .boldMode ??
                                     BoldMode.source,
                                 density: DefinitionDensity.compact,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '问 AI',
+                              onPressed: () => context.push(
+                                '/ai/chat?wordId=${Uri.encodeComponent(item.id)}',
+                              ),
+                              icon: const Icon(
+                                Icons.forum_outlined,
+                                size: 18,
                               ),
                             ),
                           ],

@@ -7,9 +7,18 @@ import '../entities/word_item.dart';
 abstract interface class WordBookRepository {
   Future<List<WordBook>> listBooks({bool includeDeleted = false});
   Future<WordBook?> findById(String id);
-  Future<WordBook> create({required String name, String? description, int dailyNewLimit = 20});
+  Future<WordBook> create({
+    required String name,
+    String? description,
+    int dailyNewLimit = 20,
+  });
   Future<void> rename(String id, String name);
   Future<void> softDelete(String id);
+
+  /// 计划开关：只改 word_book.state，词条 / SM-2 / 错词 / 统计全部保留。
+  /// 官方书与自制书同一套语义，重新加入后用原进度接着学。
+  Future<void> setPlanState(String id, {required bool inPlan});
+
   Future<BookStats> stats(String bookId);
 }
 
@@ -41,7 +50,11 @@ abstract interface class WordItemRepository {
   Future<WordItem?> findById(String id);
 
   /// 复习/新词队列：每本词书独立取数，由上层合并配额。
-  Future<List<WordItem>> dueQueue(String bookId, {required DateTime now, int limit = 100});
+  Future<List<WordItem>> dueQueue(
+    String bookId, {
+    required DateTime now,
+    int limit = 100,
+  });
   Future<List<WordItem>> newQueue(String bookId, {int limit = 20});
 
   /// 错词归集：最近一次作答错误且尚未答对的词，按答错时间倒序。
@@ -55,7 +68,10 @@ abstract interface class WordItemRepository {
   });
 
   /// 给缺失释义的词补一条用户释义（编辑弹层用）。
-  Future<void> addDefinition({required String wordItemId, required String text});
+  Future<void> addDefinition({
+    required String wordItemId,
+    required String text,
+  });
 
   Future<void> deleteDefinition(String definitionId);
 
@@ -83,7 +99,11 @@ abstract interface class ReviewRepository {
   });
 
   Future<int> newLearnedToday(String bookId, DateTime now);
-  Future<List<DailyCount>> dailyCounts({String? bookId, required DateTime from, required DateTime to});
+  Future<List<DailyCount>> dailyCounts({
+    String? bookId,
+    required DateTime from,
+    required DateTime to,
+  });
 
   /// 三档自评分布（0.6 起才有 rating，旧记录不计入）。
   Future<Map<String, int>> ratingCounts({String? bookId});

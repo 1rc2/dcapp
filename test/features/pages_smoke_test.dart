@@ -66,6 +66,12 @@ void main() {
           booksOverviewProvider.overrideWith(
             (ref) async => const <BookOverview>[],
           ),
+          libraryBooksOverviewProvider.overrideWith(
+            (ref) async => [
+              _customBook('c1', '我的四级', BookState.active, learned: 30),
+              _customBook('c2', '我的雅思', BookState.removed, learned: 88),
+            ],
+          ),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -80,7 +86,12 @@ void main() {
     expect(find.text('未添加'), findsOneWidget);
     expect(find.text('已移除·进度保留'), findsOneWidget);
     expect(find.text('加入计划'), findsOneWidget);
-    expect(find.text('重新加入'), findsOneWidget);
+    // 我的词书：计划中可移出，已移出可重新加入（进度保留）。
+    expect(find.text('我的四级'), findsOneWidget);
+    expect(find.text('我的雅思'), findsOneWidget);
+    expect(find.text('已移出'), findsOneWidget);
+    expect(find.text('移出计划'), findsOneWidget);
+    expect(find.text('重新加入'), findsNWidgets(2));
     expect(find.textContaining('ECDICT'), findsWidgets);
     expect(find.text('我的词书'), findsOneWidget);
   });
@@ -176,4 +187,31 @@ void main() {
     expect(find.textContaining('卸载重装'), findsWidgets);
     expect(find.text('重试'), findsOneWidget);
   });
+}
+
+BookOverview _customBook(
+  String id,
+  String name,
+  BookState state, {
+  required int learned,
+}) {
+  final book = WordBook(
+    id: id,
+    name: name,
+    state: state,
+    createdAt: DateTime(2026, 1, 1),
+    updatedAt: DateTime(2026, 1, 1),
+  );
+  return BookOverview(
+    book: book,
+    stats: BookStats(total: 100, learned: learned, dueToday: 3, mastered: 4),
+    learnedTodayNew: 0,
+    reviewedToday: 0,
+    wrongCount: 2,
+    userDefinitionWords: 0,
+    dictDefinitionWords: 100,
+    missingDefinitionWords: 0,
+    totalReviews: learned,
+    correctReviews: learned,
+  );
 }

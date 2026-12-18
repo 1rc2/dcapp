@@ -257,7 +257,7 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
                   action: '用 AI 补释义',
                 );
                 if (ok && context.mounted) {
-                  showToast(context, 'AI 补释义会在 0.4.0 开放；现在可以先在缺失筛选里手动补齐。');
+                  showToast(context, 'AI 补释义还没接通；现在可以导入后在「缺失」筛选里手动补齐。');
                 }
               },
               style: TextButton.styleFrom(

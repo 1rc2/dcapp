@@ -657,7 +657,11 @@ void main() {
     final overviews = SqliteStudyOverviewRepository(database: fixture.database);
 
     await answerService.commitAnswer(
-      card: StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: true),
+      card: StudyCard(
+        item: item,
+        type: QuestionType.wordToDefinition,
+        isNew: true,
+      ),
       correct: true,
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 16, 10),
@@ -680,7 +684,10 @@ void main() {
 
     // 跨日再复习才计入复习数。
     await answerService.commitAnswer(
-      card: StudyCard(item: await loadItem(item.id), type: QuestionType.wordToDefinition),
+      card: StudyCard(
+        item: await loadItem(item.id),
+        type: QuestionType.wordToDefinition,
+      ),
       correct: true,
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 17, 9),
@@ -790,6 +797,73 @@ void main() {
     expect(result.insertedItems, 1);
     expect(result.skippedRows, 0);
     expect((await items.pageByBook(book.id)).length, 1);
+  });
+
+  test('移出/重新加入计划只改状态：进度的词、错词、统计全保留（0.6.1）', () async {
+    final book = await books.create(name: '计划开关');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\nability|n. 能力\n'),
+    );
+    final item = (await items.pageByBook(book.id)).first;
+    final card = StudyCard(
+      item: item,
+      type: QuestionType.wordToDefinition,
+      isNew: true,
+    );
+    await answerService.commitAnswer(
+      card: card,
+      correct: false,
+      elapsed: const Duration(seconds: 3),
+      reviewedAt: DateTime(2026, 12, 16, 10),
+      isNew: true,
+      sessionId: 'session_plan',
+      rating: 'forgot',
+      qValue: 2,
+    );
+
+    // 移出计划：官方书与自制书同一套语义，只改 state。
+    await books.setPlanState(book.id, inPlan: false);
+    expect((await books.findById(book.id))!.isRemoved, isTrue);
+
+    // 计划页（active）不再出现；词书库（includeRemoved）仍能看到。
+    final overviews = SqliteStudyOverviewRepository(database: fixture.database);
+    final active = await overviews.bookOverviews(
+      now: DateTime(2026, 12, 17, 10),
+    );
+    expect(active.any((o) => o.book.id == book.id), isFalse);
+    final library = await overviews.bookOverviews(
+      now: DateTime(2026, 12, 17, 10),
+      includeRemoved: true,
+    );
+    expect(library.any((o) => o.book.id == book.id), isTrue);
+
+    // 词条、错词、复习记录都还在。
+    final afterRemove = await loadItem(item.id);
+    expect(afterRemove.scheduling.lapses, greaterThan(0));
+    expect(
+      (await items.wrongWords(book.id)).map((e) => e.id),
+      contains(item.id),
+    );
+    expect((await items.pageByBook(book.id)).length, 2);
+    final db = await fixture.database.database;
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery(
+          'SELECT COUNT(*) FROM review_log WHERE word_book_id = ?',
+          [book.id],
+        ),
+      ),
+      greaterThan(0),
+    );
+
+    // 重新加入：进度接着走。
+    await books.setPlanState(book.id, inPlan: true);
+    expect((await books.findById(book.id))!.isRemoved, isFalse);
+    expect(
+      (await loadItem(item.id)).scheduling.lapses,
+      afterRemove.scheduling.lapses,
+    );
   });
 
   test('文本解析与预览构建可直接组合（无 DB）', () {

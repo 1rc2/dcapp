@@ -22,10 +22,10 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
     required LocalDictionaryRepository dictionary,
     required IdGenerator ids,
     Clock clock = const SystemClock(),
-  })  : _database = database,
-        _dictionary = dictionary,
-        _ids = ids,
-        _clock = clock;
+  }) : _database = database,
+       _dictionary = dictionary,
+       _ids = ids,
+       _clock = clock;
 
   final AppDatabase _database;
   final LocalDictionaryRepository _dictionary;
@@ -42,9 +42,13 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       '''SELECT id, source_book_id, state, name FROM word_book
          WHERE deleted_at IS NULL AND source_book_id IS NOT NULL''',
     );
-    final owned = {for (final row in ownedRows) row['source_book_id'] as String: row};
+    final owned = {
+      for (final row in ownedRows) row['source_book_id'] as String: row,
+    };
 
-    final ownedBookIds = ownedRows.map((row) => row['id'] as String).toList(growable: false);
+    final ownedBookIds = ownedRows
+        .map((row) => row['id'] as String)
+        .toList(growable: false);
     final progress = await _progressByBook(db, ownedBookIds);
 
     final summaries = <OfficialBookSummary>[];
@@ -52,25 +56,29 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       final row = owned[template.id];
       final status = row == null
           ? OfficialBookStatus.notAdded
-          : (row['state'] == 'removed' ? OfficialBookStatus.removed : OfficialBookStatus.active);
+          : (row['state'] == 'removed'
+                ? OfficialBookStatus.removed
+                : OfficialBookStatus.active);
       final userBookId = row?['id'] as String?;
       final stat = progress[userBookId];
-      summaries.add(OfficialBookSummary(
-        id: template.id,
-        title: template.title,
-        tagRule: template.tagRule,
-        sortOrder: template.sortOrder,
-        wordCount: template.wordCount,
-        license: template.license,
-        source: 'ECDICT',
-        status: status,
-        userBookId: userBookId,
-        learned: (stat?['learned'] as num?)?.toInt() ?? 0,
-        dueCount: (stat?['due'] as num?)?.toInt() ?? 0,
-        overlaps: status == OfficialBookStatus.active && userBookId != null
-            ? await _overlapsOf(db, userBookId)
-            : const [],
-      ));
+      summaries.add(
+        OfficialBookSummary(
+          id: template.id,
+          title: template.title,
+          tagRule: template.tagRule,
+          sortOrder: template.sortOrder,
+          wordCount: template.wordCount,
+          license: template.license,
+          source: 'ECDICT',
+          status: status,
+          userBookId: userBookId,
+          learned: (stat?['learned'] as num?)?.toInt() ?? 0,
+          dueCount: (stat?['due'] as num?)?.toInt() ?? 0,
+          overlaps: status == OfficialBookStatus.active && userBookId != null
+              ? await _overlapsOf(db, userBookId)
+              : const [],
+        ),
+      );
     }
     return summaries;
   }
@@ -112,10 +120,12 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       [bookId],
     );
     return rows
-        .map((row) => BookOverlap(
-              bookName: row['name'] as String,
-              count: (row['c'] as num?)?.toInt() ?? 0,
-            ))
+        .map(
+          (row) => BookOverlap(
+            bookName: row['name'] as String,
+            count: (row['c'] as num?)?.toInt() ?? 0,
+          ),
+        )
         .toList(growable: false);
   }
 
@@ -141,8 +151,12 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
       state: BookState.fromDb(row['state'] as String?),
-      createdAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num?)?.toInt() ?? 0),
-      updatedAt: DateTime.fromMillisecondsSinceEpoch((row['updated_at'] as num?)?.toInt() ?? 0),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['created_at'] as num?)?.toInt() ?? 0,
+      ),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['updated_at'] as num?)?.toInt() ?? 0,
+      ),
     );
   }
 
@@ -177,11 +191,14 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       if (existing.first['state'] == 'active') {
         throw ValidationFailure('《${template.title}》已经在计划中了。');
       }
-      final learned = Sqflite.firstIntValue(await db.rawQuery(
-            "SELECT COUNT(*) FROM word_item WHERE word_book_id = ? AND deleted_at IS NULL "
-            "AND status IN ('learning','review','mastered')",
-            [id],
-          )) ??
+      final learned =
+          Sqflite.firstIntValue(
+            await db.rawQuery(
+              "SELECT COUNT(*) FROM word_item WHERE word_book_id = ? AND deleted_at IS NULL "
+              "AND status IN ('learning','review','mastered')",
+              [id],
+            ),
+          ) ??
           0;
       await db.update(
         'word_book',
@@ -295,13 +312,14 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
     if (rows.isEmpty) {
       throw const ValidationFailure('词书不存在或已删除。');
     }
-    if (rows.first['source_book_id'] == null) {
-      throw const ValidationFailure('只有官方词书可以移出计划；我的词书请用删除。');
-    }
+    // 官方书与自制书同一套语义：只改计划状态，进度 / 错词 / 统计全部保留。
     if (rows.first['state'] == 'removed') return;
     await db.update(
       'word_book',
-      {'state': BookState.removed.dbValue, 'updated_at': _clock.now().millisecondsSinceEpoch},
+      {
+        'state': BookState.removed.dbValue,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
       where: 'id = ?',
       whereArgs: [userBookId],
     );
