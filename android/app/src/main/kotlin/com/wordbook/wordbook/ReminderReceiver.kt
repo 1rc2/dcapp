@@ -14,10 +14,14 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             ReminderScheduler.ACTION_TICK -> ReminderScheduler.deliver(context)
+            // 只有开机能解释「提醒时间点设备是关着的」，此时补发一次；
+            // 改时间/换时区/打开 App 都只排下一次，避免刚提醒完又立刻弹一条。
             Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON" ->
+                ReminderScheduler.rescheduleIfEnabled(context, allowCatchUp = true)
             Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED,
-            "android.intent.action.QUICKBOOT_POWERON" -> ReminderScheduler.rescheduleIfEnabled(context)
+            Intent.ACTION_TIMEZONE_CHANGED ->
+                ReminderScheduler.rescheduleIfEnabled(context, allowCatchUp = false)
         }
     }
 }

@@ -214,10 +214,17 @@ class QuizController extends ChangeNotifier {
         );
       }
     } else {
-      // 今日任务：到期复习优先，剩余名额再给新词（AC-1004）。
-      selected.addAll(due.take(limit));
-      final newSlots = limit - selected.length;
-      if (newSlots > 0) selected.addAll(newCards.take(newSlots));
+      // 今日任务：新词配额优先，剩余名额给到期复习。
+      // 旧实现是「复习先占满 40」，一旦积压到 40 个以上，新词永远排不进来，
+      // 计划页的「今日新词 0/20」就永久停在 0。现在给新词预留最多一半名额，
+      // 两类再交叉排列，避免「先连背 40 个旧词、最后才学新词」。
+      final newTake = newCards
+          .take(math.min(newCards.length, limit ~/ 2))
+          .toList(growable: false);
+      final dueTake = due
+          .take(math.max(0, limit - newTake.length))
+          .toList(growable: false);
+      selected.addAll(_interleave(dueTake, newTake));
     }
 
     for (var index = 0; index < selected.length; index++) {
@@ -239,6 +246,28 @@ class QuizController extends ChangeNotifier {
     // 只保留 pool 中仍存在的词（防御性）
     selected.removeWhere((card) => !byId.containsKey(card.item.id));
     return selected;
+  }
+
+  /// 复习与新词交叉：每 2 个复习词插 1 个新词。
+  /// 新词集中出现在末尾时，用户往往在疲劳期学新词，记忆效果最差。
+  static List<StudyCard> _interleave(
+    List<StudyCard> due,
+    List<StudyCard> fresh,
+  ) {
+    if (fresh.isEmpty) return due;
+    if (due.isEmpty) return fresh;
+    final result = <StudyCard>[];
+    var dueIndex = 0;
+    var freshIndex = 0;
+    while (dueIndex < due.length || freshIndex < fresh.length) {
+      for (var i = 0; i < 2 && dueIndex < due.length; i++) {
+        result.add(due[dueIndex++]);
+      }
+      if (freshIndex < fresh.length) {
+        result.add(fresh[freshIndex++]);
+      }
+    }
+    return result;
   }
 
   void _prepareQuestion() {
@@ -318,7 +347,8 @@ class QuizController extends ChangeNotifier {
   }
 
   void advance() {
-    final now = DateTime.now();
+    // 用注入的时钟，测试与线上同一套时间口径（便于固定时间回归）。
+    final now = _ref.read(clockProvider).now();
     if (_lastAdvanceAt != null &&
         now.difference(_lastAdvanceAt!).inMilliseconds < 250) {
       return;

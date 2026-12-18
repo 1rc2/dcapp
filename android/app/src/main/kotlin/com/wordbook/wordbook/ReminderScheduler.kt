@@ -66,15 +66,20 @@ object ReminderScheduler {
         notificationManager.cancel(NOTIFICATION_ID)
     }
 
-    /** 开机 / 改时间 / 换时区后重排；未开启或权限被收回时按普通通知降级。 */
-    fun rescheduleIfEnabled(context: Context) {
+    /**
+     * 开机 / 改时间 / 换时区后重排；未开启或权限被收回时按普通通知降级。
+     *
+     * [allowCatchUp] 只在「开机」时为 true：关机期间错过的提醒补发一次。
+     * 其它入口（改时区、打开 App）一律排下一次，避免刚提醒完又立刻弹一条。
+     */
+    fun rescheduleIfEnabled(context: Context, allowCatchUp: Boolean = false) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ENABLED, false)) return
         val hour = prefs.getInt(KEY_HOUR, 20)
         val minute = prefs.getInt(KEY_MINUTE, 30)
         val exact = prefs.getBoolean(KEY_EXACT_USED, false) && canScheduleExact(context)
         prefs.edit().putBoolean(KEY_EXACT_USED, exact).apply()
-        scheduleNext(context, hour, minute, exact)
+        scheduleNext(context, hour, minute, exact, allowCatchUp)
     }
 
     fun deliver(context: Context) {
@@ -89,7 +94,9 @@ object ReminderScheduler {
         }
         val hour = prefs.getInt(KEY_HOUR, 20)
         val minute = prefs.getInt(KEY_MINUTE, 30)
-        scheduleNext(context, hour, minute, prefs.getBoolean(KEY_EXACT_USED, false))
+        // 提醒已经发出去了，下一次必须是「明天这个点」。
+        // 若这里仍允许补发，下一次触发时间会算成 now+1s，形成每秒重复提醒的死循环。
+        scheduleNext(context, hour, minute, prefs.getBoolean(KEY_EXACT_USED, false), catchUp = false)
     }
 
     fun showTest(context: Context) {
@@ -97,11 +104,17 @@ object ReminderScheduler {
         show(context, "这是一条测试提醒，提醒功能正常。", prefs.getBoolean(KEY_EXACT_USED, false))
     }
 
-    private fun scheduleNext(context: Context, hour: Int, minute: Int, exact: Boolean) {
+    private fun scheduleNext(
+        context: Context,
+        hour: Int,
+        minute: Int,
+        exact: Boolean,
+        catchUp: Boolean = false,
+    ) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = pendingIntent(context)
         manager.cancel(pi)
-        val triggerAt = nextTriggerMillis(hour, minute)
+        val triggerAt = nextTriggerMillis(hour, minute, catchUp)
         if (exact && canScheduleExact(context)) {
             manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         } else {
@@ -113,10 +126,13 @@ object ReminderScheduler {
     /**
      * 下一次触发时间：
      *   * 今天的时间还没到 → 今天；
-     *   * 已过但不超过 3 小时 → 立即补发一次（关机/深度休眠错过）；
-     *   * 超过 3 小时 → 明天，避免深夜打扰。
+     *   * 已过但不超过 3 小时且允许补发 → 立即补发一次（关机/深度休眠错过）；
+     *   * 其它情况 → 明天，避免深夜打扰。
+     *
+     * [catchUp] 必须在「提醒发出之后」传 false，否则会把自己刚发的提醒又排成
+     * 1 秒后的下一次，陷入每秒弹一次的死循环。
      */
-    private fun nextTriggerMillis(hour: Int, minute: Int): Long {
+    private fun nextTriggerMillis(hour: Int, minute: Int, catchUp: Boolean): Long {
         val now = System.currentTimeMillis()
         val today = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, hour)
@@ -126,7 +142,7 @@ object ReminderScheduler {
         }
         val target = today.timeInMillis
         if (target > now) return target
-        if (now - target <= 3 * 60 * 60 * 1000L) return now + 1000L
+        if (catchUp && now - target <= 3 * 60 * 60 * 1000L) return now + 1000L
         today.add(Calendar.DAY_OF_YEAR, 1)
         return today.timeInMillis
     }

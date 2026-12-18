@@ -78,9 +78,20 @@ class _QuizPageState extends ConsumerState<QuizPage>
             ],
           ),
         );
-        if (resume == false && mounted) context.go('/plan');
+        if (resume == false && mounted) {
+          _invalidateOverview();
+          context.go('/plan');
+        }
       });
     }
+  }
+
+  /// 已作答就会写流水、改调度，所以离开本局（不管是否答完）都要让计划/统计重新取数。
+  void _invalidateOverview() {
+    ref.invalidate(studySummaryProvider);
+    ref.invalidate(booksOverviewProvider);
+    ref.invalidate(bookOverviewProvider(widget.bookId));
+    ref.invalidate(officialBookCardsProvider);
   }
 
   void _onChanged() {
@@ -88,10 +99,7 @@ class _QuizPageState extends ConsumerState<QuizPage>
       _navigated = true;
       // 一局结束就把计划/统计/词书卡片的缓存全部作废：
       // 否则返回计划页看到的还是开局前的数字（tab 页在 Shell 里一直活着）。
-      ref.invalidate(studySummaryProvider);
-      ref.invalidate(booksOverviewProvider);
-      ref.invalidate(bookOverviewProvider(widget.bookId));
-      ref.invalidate(officialBookCardsProvider);
+      _invalidateOverview();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           context.pushReplacement(
@@ -127,7 +135,10 @@ class _QuizPageState extends ConsumerState<QuizPage>
         ],
       ),
     );
-    if (leave == true && mounted) context.go('/plan');
+    if (leave == true && mounted) {
+      _invalidateOverview();
+      context.go('/plan');
+    }
   }
 
   @override

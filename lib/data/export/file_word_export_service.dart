@@ -23,6 +23,7 @@ class FileWordExportService implements WordExportPort {
   @override
   Future<ExportOutcome> exportTxt({String? bookId}) async {
     final data = await _load(bookId);
+    if (data.isEmpty) throw const FileSystemException('没有可导出的单词');
     final buffer = StringBuffer();
     for (final book in data) {
       if (bookId == null) buffer.writeln('# ${book.bookName}');
@@ -86,6 +87,7 @@ class FileWordExportService implements WordExportPort {
   @override
   Future<String> plainText({String? bookId}) async {
     final data = await _load(bookId);
+    if (data.isEmpty) throw const FileSystemException('没有可导出的单词');
     final buffer = StringBuffer();
     for (final book in data) {
       if (bookId == null) buffer.writeln('# ${book.bookName}');
@@ -163,8 +165,12 @@ class FileWordExportService implements WordExportPort {
     final now = _clock.now();
     final date =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    // 带上时分秒：同一天导出两次不会覆盖掉上午那份备份。
+    final time = '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}'
+        '${now.second.toString().padLeft(2, '0')}';
     final safe = base.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    return '${safe}_$date.$extension';
+    return '${safe}_${date}_$time.$extension';
   }
 
   static String _sheetName(String name, Set<String> used) {
