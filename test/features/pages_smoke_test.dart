@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wordbook/app/di/feature_providers.dart';
+import 'package:wordbook/app/di/providers.dart';
 import 'package:wordbook/core/failure.dart';
 import 'package:wordbook/domain/entities/word_book.dart';
 import 'package:wordbook/domain/library/official_library.dart';
@@ -130,7 +131,12 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [studySummaryProvider.overrideWith((ref) async => summary)],
+        overrides: [
+          studySummaryProvider.overrideWith((ref) async => summary),
+          ratingCountsProvider.overrideWith(
+            (ref) async => {'known': 60, 'fuzzy': 12, 'forgot': 8},
+          ),
+        ],
         child: MaterialApp(theme: AppTheme.light(), home: const StatsPage()),
       ),
     );
@@ -142,6 +148,13 @@ void main() {
     expect(find.text('连续打卡'), findsOneWidget);
     expect(find.text('3 天'), findsOneWidget);
     expect(find.text('近 7 天'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('自评分布'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('自评分布'), findsOneWidget);
+    expect(find.text('从 0.6 起统计'), findsOneWidget);
 
     await tester.tap(find.text('分词书'));
     await tester.pumpAndSettle();

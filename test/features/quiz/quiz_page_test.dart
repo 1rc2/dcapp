@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wordbook/app/di/providers.dart';
@@ -8,10 +9,15 @@ import 'package:wordbook/domain/entities/word_definition.dart';
 import 'package:wordbook/domain/entities/word_item.dart';
 import 'package:wordbook/domain/repositories/repositories.dart';
 import 'package:wordbook/domain/repositories/study_overview.dart';
+import 'package:wordbook/domain/settings/learning_preferences.dart';
+import 'package:wordbook/domain/study/question_policy.dart';
+import 'package:wordbook/domain/study/repetition_session.dart';
 import 'package:wordbook/domain/study/review_committer.dart';
 import 'package:wordbook/domain/study/study_session.dart';
 import 'package:wordbook/features/common/app_theme.dart';
+import 'package:wordbook/features/quiz/quiz_models.dart';
 import 'package:wordbook/features/quiz/quiz_page.dart';
+import 'package:wordbook/features/quiz/quiz_summary_page.dart';
 import 'package:wordbook/platform/tts/speech_service.dart';
 
 class _NoSpeech implements SpeechService {
@@ -32,14 +38,15 @@ class _NoSpeech implements SpeechService {
 }
 
 class _FakeOverview implements StudyOverviewRepository {
-  _FakeOverview(this.book, this.total);
+  _FakeOverview(this.book, this.total, {this.dueToday = 0});
 
   final WordBook book;
   final int total;
+  final int dueToday;
 
   BookOverview get overview => BookOverview(
         book: book,
-        stats: BookStats(total: total, learned: 0, dueToday: 0, mastered: 0),
+        stats: BookStats(total: total, learned: 0, dueToday: dueToday, mastered: 0),
         learnedTodayNew: 0,
         reviewedToday: 0,
         wrongCount: 0,
@@ -77,13 +84,14 @@ class _FakeOverview implements StudyOverviewRepository {
 }
 
 class _FakeItems implements WordItemRepository {
-  _FakeItems(this.items);
+  _FakeItems(this.items, {this.dueItems = const []});
 
   final List<WordItem> items;
+  final List<WordItem> dueItems;
 
   @override
   Future<List<WordItem>> dueQueue(String bookId, {required DateTime now, int limit = 100}) async =>
-      const [];
+      dueItems.take(limit).toList();
 
   @override
   Future<List<WordItem>> newQueue(String bookId, {int limit = 20}) async => items.take(limit).toList();
@@ -134,8 +142,32 @@ class _FakeItems implements WordItemRepository {
   Future<void> softDelete(String wordItemId) async {}
 }
 
+class _FakePreferences implements LearningPreferencesRepository {
+  _FakePreferences([this.value = LearningPreferences.defaults]);
+
+  LearningPreferences value;
+
+  @override
+  Future<LearningPreferences> load() async => value;
+
+  @override
+  Future<void> save(LearningPreferences preferences) async {
+    value = preferences;
+  }
+}
+
+/// 记录每一次结算，用来断言「每词只写一次」与三档口径。
 class _FakeCommitter implements ReviewCommitter {
   final List<bool> calls = [];
+  final List<String> settledWords = [];
+  final List<int?> qualities = [];
+  final List<String?> sessionIds = [];
+  final List<String?> ratings = [];
+  final List<int?> qValues;
+  final List<bool> usedHints = [];
+  final List<int?> ladderIndexes = [];
+
+  _FakeCommitter() : qValues = [];
 
   @override
   Future<ReviewCommitOutcome> commitAnswer({
@@ -145,13 +177,25 @@ class _FakeCommitter implements ReviewCommitter {
     required DateTime reviewedAt,
     bool isNew = false,
     int? qualityOverride,
+    String? sessionId,
+    String? rating,
+    int? qValue,
+    bool usedHint = false,
+    int? ladderIndex,
   }) async {
     calls.add(correct);
+    settledWords.add(card.item.id);
+    qualities.add(qualityOverride);
+    sessionIds.add(sessionId);
+    ratings.add(rating);
+    qValues.add(qValue);
+    usedHints.add(usedHint);
+    ladderIndexes.add(ladderIndex);
     return ReviewCommitOutcome(
       answer: StudyAnswer(
         card: card,
         correct: correct,
-        quality: correct ? 4 : 2,
+        quality: qualityOverride ?? (correct ? 4 : 2),
         elapsed: elapsed,
         timing: card.timing,
         reviewedAt: reviewedAt,
@@ -167,139 +211,347 @@ class _FakeCommitter implements ReviewCommitter {
   }
 }
 
-void main() {
-  testWidgets('刷题：4 个选项、答错即揭晓、同题不能再次作答', (tester) async {
-    final book = WordBook(
+WordBook testBook() => WordBook(
       id: 'book_1',
       name: '测试词书',
       dailyNewLimit: 20,
       createdAt: DateTime(2026, 1, 1),
       updatedAt: DateTime(2026, 1, 1),
     );
-    final items = [
-      for (var i = 0; i < 4; i++)
-        WordItem(
-          id: 'w$i',
-          wordBookId: 'book_1',
-          word: 'word$i',
-          wordKey: 'word$i',
+
+WordItem testItem(String id, String word, {String? phonetic}) => WordItem(
+      id: id,
+      wordBookId: 'book_1',
+      word: word,
+      wordKey: word.toLowerCase(),
+      phonetic: phonetic,
+      createdAt: DateTime(2026, 1, 1),
+      updatedAt: DateTime(2026, 1, 1),
+      definitions: [
+        WordDefinition(
+          id: 'd_$id',
+          wordItemId: id,
+          text: '释义 $word',
+          source: DefinitionSource.userImport,
+          position: 0,
           createdAt: DateTime(2026, 1, 1),
           updatedAt: DateTime(2026, 1, 1),
-          definitions: [
-            WordDefinition(
-              id: 'd$i',
-              wordItemId: 'w$i',
-              text: '释义$i',
-              source: DefinitionSource.userImport,
-              position: 0,
-              createdAt: DateTime(2026, 1, 1),
-              updatedAt: DateTime(2026, 1, 1),
-            ),
-          ],
         ),
-    ];
-    final committer = _FakeCommitter();
+      ],
+    );
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          studyOverviewRepositoryProvider.overrideWithValue(_FakeOverview(book, 4)),
-          wordItemRepositoryProvider.overrideWithValue(_FakeItems(items)),
-          reviewCommitServiceProvider.overrideWithValue(committer),
-          speechServiceProvider.overrideWithValue(_NoSpeech()),
-          clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 16, 10))),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: const QuizPage(bookId: 'book_1'),
+GoRouter testRouter() => GoRouter(
+      initialLocation: '/quiz/book_1',
+      routes: [
+        GoRoute(
+          path: '/quiz/:bookId',
+          builder: (context, state) => const QuizPage(bookId: 'book_1'),
         ),
+        GoRoute(
+          path: '/quiz/:bookId/summary',
+          builder: (context, state) =>
+              QuizSummaryPage(result: state.extra! as QuizResult),
+        ),
+        GoRoute(
+          path: '/plan',
+          builder: (context, state) => const Scaffold(body: Text('计划页')),
+        ),
+        GoRoute(
+          path: '/books/:bookId',
+          builder: (context, state) => const Scaffold(body: Text('词书详情')),
+        ),
+        GoRoute(
+          path: '/books',
+          builder: (context, state) => const Scaffold(body: Text('词书列表')),
+        ),
+      ],
+    );
+
+Future<(_FakeCommitter, FixedClock)> pumpQuiz(
+  WidgetTester tester, {
+  required List<WordItem> items,
+  List<WordItem> dueItems = const [],
+  LearningPreferences preferences = LearningPreferences.defaults,
+}) async {
+  final committer = _FakeCommitter();
+  final clock = FixedClock(DateTime(2026, 12, 16, 10));
+  // 反馈区比一屏高，给测试一块更大的画布，避免「继续」在懒加载列表外。
+  tester.view.physicalSize = const Size(900, 2000);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        studyOverviewRepositoryProvider.overrideWithValue(
+          _FakeOverview(
+            testBook(),
+            items.length + dueItems.length,
+            dueToday: dueItems.length,
+          ),
+        ),
+        wordItemRepositoryProvider
+            .overrideWithValue(_FakeItems(items, dueItems: dueItems)),
+        reviewCommitServiceProvider.overrideWithValue(committer),
+        speechServiceProvider.overrideWithValue(_NoSpeech()),
+        clockProvider.overrideWithValue(clock),
+        learningPreferencesRepositoryProvider
+            .overrideWithValue(_FakePreferences(preferences)),
+      ],
+      child: MaterialApp.router(
+        theme: AppTheme.light(),
+        routerConfig: testRouter(),
       ),
-    );
-    await tester.pumpAndSettle();
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (committer, clock);
+}
 
-    final optionFinder = find.byWidgetPredicate(
-      (widget) =>
-          widget.key is ValueKey<String> &&
-          (widget.key! as ValueKey<String>).value.startsWith('option-'),
+Finder optionOf(String text) => find.byKey(ValueKey('option-$text'));
+
+/// 与控制器同一套纯函数生成预期题序（同进程内 hashCode 稳定）。
+List<StudyCard> buildExpected(
+  List<WordItem> items, {
+  bool speechAvailable = false,
+  LearningPreferences preferences = LearningPreferences.defaults,
+}) =>
+    buildRepetitionQueue(
+      newWords: items,
+      dueWords: const [],
+      speechAvailable: speechAvailable,
+      preferences: preferences,
     );
-    expect(optionFinder, findsNWidgets(4));
+
+/// 按预期题目序列答对当前一题（只 pump 一帧，保留反馈态）。
+Future<void> answerCorrectly(WidgetTester tester, StudyCard card) async {
+  switch (card.type) {
+    case QuestionType.wordToDefinition:
+      await tester.tap(optionOf(card.item.primaryDefinition!.text));
+    case QuestionType.definitionToWord:
+    case QuestionType.listenToDefinition:
+      await tester.tap(optionOf(
+        card.type == QuestionType.definitionToWord
+            ? card.item.word
+            : card.item.primaryDefinition!.text,
+      ));
+    case QuestionType.spelling:
+    case QuestionType.listenSpelling:
+      await tester.enterText(find.byType(TextField), card.item.word);
+      await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    case QuestionType.judge:
+      await tester.tap(
+        find.byKey(ValueKey(card.judgePairCorrect ? 'judge-true' : 'judge-false')),
+      );
+    default:
+      fail('测试不支持的题型：${card.type}');
+  }
+  await tester.pump();
+}
+
+/// 点「继续」推进（防抖用的是注入时钟，先往前拨 2 秒）。
+Future<void> continueNext(WidgetTester tester, FixedClock clock) async {
+  clock.advance(const Duration(seconds: 2));
+  final button = find.text('继续');
+  await tester.scrollUntilVisible(
+    button,
+    200,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('反馈题面不串题；答错只记「忘记」，不出档位按钮', (tester) async {
+    final items = [
+      for (var i = 0; i < 4; i++) testItem('w$i', 'word$i'),
+    ];
+    final (committer, _) = await pumpQuiz(tester, items: items);
+
+    // 4 个新词 × 3 次阶梯 = 12 题。
+    expect(find.text('第 1/12 题'), findsOneWidget);
     expect(find.text('看词选义'), findsOneWidget);
     expect(find.text('word0'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('option-释义1')));
+    await tester.tap(optionOf('释义 word1'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('答错了'), findsOneWidget);
-    expect(find.text('这个词已加入错词本，明天会再出现。'), findsOneWidget);
-
-    // 回归：反馈阶段题面必须还是「已作答的那道题」。
-    // 旧实现 session.submit 后游标已前进，题干会变成下一题的词（截图里
-    // action 显示成 actor 的释义），而选项和解析仍是本题的。
-    expect(find.text('word0'), findsOneWidget);
-    // 选项里仍有「释义0」，解析区再显示一次，所以是两处。
-    expect(find.text('释义0'), findsNWidgets(2));
+    // 0.4.3 回归：反馈阶段题面必须还是「已作答的那道题」。
+    expect(find.text('word0'), findsNWidgets(2));
     expect(find.text('word1'), findsNothing);
+    expect(find.text('答错了。'), findsOneWidget);
+    expect(find.byKey(const ValueKey('rating-known')), findsNothing);
+    expect(find.byKey(const ValueKey('rating-fuzzy')), findsNothing);
+    // 第 1 次出现不结算：不写库、不显示「下次 X 天后」。
+    expect(committer.calls, isEmpty);
+    expect(find.textContaining('下次'), findsNothing);
 
-    // 反馈态下再点另一个选项，不会重复判定
-    await tester.tap(find.byKey(const ValueKey('option-释义2')));
+    // 反馈态下再点另一个选项，不会重复判定。
+    await tester.tap(optionOf('释义 word2'));
     await tester.pumpAndSettle();
-    expect(committer.calls, [false]);
+    expect(committer.calls, isEmpty);
   });
 
-  testWidgets('同一本书里重复 word_key 的词一局只出一次', (tester) async {
-    final book = WordBook(
-      id: 'book_1',
-      name: '测试词书',
-      dailyNewLimit: 20,
-      createdAt: DateTime(2026, 1, 1),
-      updatedAt: DateTime(2026, 1, 1),
-    );
-    WordItem item(String id, String word) => WordItem(
-          id: id,
-          wordBookId: 'book_1',
-          word: word,
-          wordKey: word.toLowerCase(),
-          createdAt: DateTime(2026, 1, 1),
-          updatedAt: DateTime(2026, 1, 1),
-          definitions: [
-            WordDefinition(
-              id: 'd_$id',
-              wordItemId: id,
-              text: '释义 $word',
-              source: DefinitionSource.userImport,
-              position: 0,
-              createdAt: DateTime(2026, 1, 1),
-              updatedAt: DateTime(2026, 1, 1),
-            ),
-          ],
-        );
-    // 第 5 条是 action 的历史残留，word_key 与第 1 条相同。
+  testWidgets('答完一局：每词只结算一次，三档全认识 q=4，小结数字一致', (tester) async {
     final items = [
-      item('a', 'action'),
-      item('b', 'actor'),
-      item('c', 'actual'),
-      item('d', 'behave'),
-      item('dup', 'action'),
+      for (var i = 0; i < 4; i++) testItem('w$i', 'word$i'),
+    ];
+    final (committer, clock) = await pumpQuiz(tester, items: items);
+
+    final expected = buildExpected(items);
+    expect(expected, hasLength(12));
+
+    for (var i = 0; i < expected.length; i++) {
+      expect(find.text('第 ${i + 1}/${expected.length} 题'), findsOneWidget);
+      await answerCorrectly(tester, expected[i]);
+      // 答对后必须先选档位/继续，不再自动跳题。
+      expect(find.byKey(const ValueKey('rating-known')), findsOneWidget);
+      await continueNext(tester, clock);
+    }
+
+    // 12 道题、4 个词：结算只发生 4 次（每词一次），不是 12 次。
+    expect(committer.settledWords, hasLength(4));
+    expect(committer.settledWords.toSet(), {'w0', 'w1', 'w2', 'w3'});
+    expect(committer.qualities.every((q) => q == 4), isTrue);
+    expect(committer.ratings.every((rating) => rating == 'known'), isTrue);
+    expect(committer.sessionIds.toSet(), hasLength(1));
+
+    // 小结：词数 · 题数 · 正确率 + 三档分布。
+    expect(find.text('4 个词 · 12 道题 · 正确率 100%'), findsOneWidget);
+    expect(find.text('认识 12 · 模糊 0 · 忘记 0'), findsOneWidget);
+  });
+
+  testWidgets('预选不覆盖用户改选：快速答对后改【模糊】→ 该词结算 q=3', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final (committer, clock) = await pumpQuiz(tester, items: items);
+
+    // 第 1 次出现：答对后由【认识】改为【模糊】。
+    await tester.enterText(find.byType(TextField), 'abandon');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('rating-known')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('rating-fuzzy')));
+    await tester.pump();
+    await continueNext(tester, clock);
+
+    // 后两次保持预选【认识】。
+    for (var i = 0; i < 2; i++) {
+      await tester.enterText(find.byType(TextField), 'abandon');
+      await tester.tap(find.widgetWithText(FilledButton, '提交'));
+      await tester.pump();
+      await continueNext(tester, clock);
+    }
+
+    // 同一词多次出现取最差档：有模糊无忘记 → q=3。
+    expect(committer.qualities, [3]);
+    expect(committer.ratings, ['fuzzy']);
+    expect(find.text('认识 2 · 模糊 1 · 忘记 0'), findsOneWidget);
+  });
+
+  testWidgets('题量 ≥ 20 时显示按词的副进度', (tester) async {
+    final items = [
+      for (var i = 0; i < 7; i++) testItem('w$i', 'word$i'),
+    ];
+    await pumpQuiz(tester, items: items);
+
+    expect(find.text('第 1/21 题'), findsOneWidget);
+    expect(find.text('0/7 词'), findsOneWidget);
+  });
+
+  testWidgets('词量不足选项数降级判断题，并给出对/错按钮', (tester) async {
+    final items = [
+      for (var i = 0; i < 3; i++) testItem('w$i', 'word$i'),
+    ];
+    await pumpQuiz(tester, items: items);
+
+    final expected = buildExpected(items);
+    expect(expected.every((card) => card.type == QuestionType.judge), isTrue);
+
+    expect(find.text('判断配对'), findsOneWidget);
+    expect(find.byKey(const ValueKey('judge-true')), findsOneWidget);
+
+    await answerCorrectly(tester, expected.first);
+    expect(find.byKey(const ValueKey('rating-known')), findsOneWidget);
+    expect(find.byKey(const ValueKey('rating-fuzzy')), findsOneWidget);
+  });
+
+  testWidgets('拼写提示开启：显示首字母且该题最高记【模糊】', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final (committer, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      preferences: const LearningPreferences(spellHint: true),
+    );
+
+    expect(find.textContaining('首字母 a'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'abandon');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+    expect(find.textContaining('已显示首字母提示'), findsOneWidget);
+
+    await continueNext(tester, clock);
+    for (var i = 0; i < 2; i++) {
+      await tester.enterText(find.byType(TextField), 'abandon');
+      await tester.tap(find.widgetWithText(FilledButton, '提交'));
+      await tester.pump();
+      await continueNext(tester, clock);
+    }
+    // 用了提示的拼写最高按模糊算，即使全对也只给 q=3。
+    expect(committer.qualities, [3]);
+    expect(committer.usedHints, [true]);
+  });
+
+  testWidgets('今天只复习：当天不出新词，次日自动恢复（AC-2331/2332）', (tester) async {
+    final newItems = [
+      for (var i = 0; i < 4; i++) testItem('n$i', 'new$i'),
+    ];
+    final dueItems = [
+      for (var i = 0; i < 4; i++) testItem('d$i', 'due$i'),
     ];
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          studyOverviewRepositoryProvider.overrideWithValue(_FakeOverview(book, 5)),
-          wordItemRepositoryProvider.overrideWithValue(_FakeItems(items)),
-          reviewCommitServiceProvider.overrideWithValue(_FakeCommitter()),
-          speechServiceProvider.overrideWithValue(_NoSpeech()),
-          clockProvider.overrideWithValue(FixedClock(DateTime(2026, 12, 16, 10))),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: const QuizPage(bookId: 'book_1'),
-        ),
+    await pumpQuiz(
+      tester,
+      items: newItems,
+      dueItems: dueItems,
+      preferences: const LearningPreferences(
+        todayNewOverride: 0,
+        overrideDate: '2026-12-16',
       ),
     );
-    await tester.pumpAndSettle();
+    // 只复习：4 个到期词 × 2 次 = 8 题。
+    expect(find.text('第 1/8 题'), findsOneWidget);
 
-    expect(find.text('1/4'), findsOneWidget);
-    expect(find.text('action'), findsOneWidget);
+    // 次日：override_date 不是今天，自动恢复新词（4×3 + 4×2 = 20 题）。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpQuiz(
+      tester,
+      items: newItems,
+      dueItems: dueItems,
+      preferences: const LearningPreferences(
+        todayNewOverride: 0,
+        overrideDate: '2026-12-15',
+      ),
+    );
+    expect(find.text('第 1/20 题'), findsOneWidget);
+  });
+
+  testWidgets('拼写判分：忽略大小写与首尾空格，错一个字母算错', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final (committer, clock) = await pumpQuiz(tester, items: items);
+
+    await tester.enterText(find.byType(TextField), '  ABANDON ');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+    expect(find.text('答对了 · 本局还会再考一次'), findsOneWidget);
+    await continueNext(tester, clock);
+
+    // 错 1 个字母 → 判错（P0 不做模糊判分）。
+    await tester.enterText(find.byType(TextField), 'abando');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+    expect(find.text('答错了。'), findsOneWidget);
+    expect(find.textContaining('你写的是 abando'), findsOneWidget);
+    expect(committer.calls, isEmpty);
   });
 }

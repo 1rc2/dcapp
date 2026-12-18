@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/di/feature_providers.dart';
+import '../../domain/settings/learning_preferences.dart';
 import '../../domain/study/question_policy.dart';
+import '../../domain/study/study_session.dart';
 import '../common/source_tag.dart';
 import '../common/status_views.dart';
 import 'quiz_controller.dart';
@@ -121,7 +124,8 @@ class _QuizPageState extends ConsumerState<QuizPage>
       builder: (context) => AlertDialog(
         title: const Text('结束本局？'),
         content: Text(
-          '已记录 ${_controller.answered} 题的作答，剩下 ${_controller.total - _controller.answered} 题留在今天。',
+          '已结算 ${_controller.settledWords} 个词（已写进复习计划）。'
+          '没结算的词不会改动进度，下次会重新排。',
         ),
         actions: [
           TextButton(
@@ -199,18 +203,18 @@ class _QuizPageState extends ConsumerState<QuizPage>
       );
     }
 
-    final card = controller.card;
+    final card = controller.displayCard;
     if (card == null) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final showFeedback = controller.phase == QuizPhase.feedback;
 
-    return ListView(
+    final content = ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
         Row(
           children: [
             Text(
-              '${controller.progressIndex}/${controller.total}',
+              '第 ${controller.progressIndex}/${controller.total} 题',
               style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(width: 10),
@@ -232,9 +236,23 @@ class _QuizPageState extends ConsumerState<QuizPage>
             ),
           ],
         ),
+        // 进度按题，副信息按词：小局不显示，避免拥挤（AC-828）。
+        if (controller.showWordProgress)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '${controller.settledWords}/${controller.totalWords} 词',
+              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+            ),
+          ),
         if (controller.speechNotice != null)
           NoticeBar(
             message: controller.speechNotice!,
+            severity: NoticeSeverity.info,
+          ),
+        if (controller.truncationNotice != null)
+          NoticeBar(
+            message: controller.truncationNotice!,
             severity: NoticeSeverity.info,
           ),
         const SizedBox(height: 24),
@@ -248,7 +266,9 @@ class _QuizPageState extends ConsumerState<QuizPage>
           child: _QuestionContent(controller: controller),
         ),
         const SizedBox(height: 20),
-        if (controller.isSpelling)
+        if (controller.isJudge)
+          _JudgeButtons(controller: controller)
+        else if (controller.isSpelling)
           _SpellingInput(
             key: ValueKey('spell-${controller.displayCard?.item.id}'),
             controller: controller,
@@ -276,18 +296,25 @@ class _QuizPageState extends ConsumerState<QuizPage>
         if (showFeedback) ...[
           const SizedBox(height: 12),
           _FeedbackPanel(controller: controller),
-          if (controller.spellingHint != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                controller.spellingHint!,
-                style: TextStyle(fontSize: 12, color: scheme.primary),
-              ),
-            ),
           const SizedBox(height: 8),
-          TextButton(onPressed: controller.advance, child: const Text('继续')),
+          TextButton(
+            onPressed: () => unawaited(controller.advance()),
+            child: const Text('继续'),
+          ),
         ],
       ],
+    );
+
+    if (!showFeedback) return content;
+    // 键盘 Enter / 空格 = 采用当前高亮档位，省一次点击（10 §2.1）。
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.enter): () =>
+            unawaited(controller.advance()),
+        const SingleActivator(LogicalKeyboardKey.space): () =>
+            unawaited(controller.advance()),
+      },
+      child: Focus(autofocus: true, child: content),
     );
   }
 
@@ -310,7 +337,8 @@ class _QuestionContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final card = controller.displayCard ?? controller.card!;
     final scheme = Theme.of(context).colorScheme;
-    if (card.type == QuestionType.listening) {
+    if (card.type == QuestionType.listenToDefinition ||
+        card.type == QuestionType.listening) {
       return Column(
         children: [
           IconButton.filledTonal(
@@ -326,9 +354,33 @@ class _QuestionContent extends StatelessWidget {
             ),
           const SizedBox(height: 8),
           Text(
-            '听发音，选出正确的单词',
+            '听发音，选出正确的释义',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.listenSpelling) {
+      return Column(
+        children: [
+          IconButton.filledTonal(
+            onPressed: controller.replay,
+            iconSize: 36,
+            icon: const Icon(Icons.volume_up),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '听发音，拼出这个单词',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          if (controller.spellingHintShown) ...[
+            const SizedBox(height: 6),
+            Text(
+              '首字母 ${card.item.word.isEmpty ? '' : card.item.word.substring(0, 1)} · '
+              '${card.item.word.length} 个字母（这题最高记为「模糊」）',
+              style: TextStyle(fontSize: 12, color: scheme.primary),
+            ),
+          ],
         ],
       );
     }
@@ -350,8 +402,56 @@ class _QuestionContent extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '看释义拼出单词 · 首字母 '
-            '${word.isEmpty ? '' : word.substring(0, 1)} · ${word.length} 个字母',
+            controller.spellingHintShown
+                ? '看释义拼出单词 · 首字母 '
+                    '${word.isEmpty ? '' : word.substring(0, 1)} · '
+                    '${word.length} 个字母（这题最高记为「模糊」）'
+                : '看释义拼出单词',
+            style: TextStyle(
+              fontSize: 12,
+              color: controller.spellingHintShown
+                  ? scheme.primary
+                  : scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.judge) {
+      final text = card.judgeDefinitionText ??
+          card.item.primaryDefinition?.text ??
+          '';
+      return Column(
+        children: [
+          Text(
+            card.item.word,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700),
+          ),
+          if (card.item.phonetic != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '/${card.item.phonetic}/',
+              style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 17, height: 1.5),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '这条释义和这个单词配对吗？',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
@@ -452,6 +552,102 @@ class _OptionTile extends StatelessWidget {
   }
 }
 
+class _JudgeButtons extends StatelessWidget {
+  const _JudgeButtons({required this.controller});
+
+  final QuizController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final card = controller.displayCard;
+    if (card == null) return const SizedBox.shrink();
+    return Row(
+      children: [
+        Expanded(
+          child: _JudgeTile(
+            key: const ValueKey('judge-true'),
+            label: '配对正确',
+            icon: Icons.check_circle_outline,
+            paired: true,
+            card: card,
+            controller: controller,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _JudgeTile(
+            key: const ValueKey('judge-false'),
+            label: '不配对',
+            icon: Icons.cancel_outlined,
+            paired: false,
+            card: card,
+            controller: controller,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _JudgeTile extends StatelessWidget {
+  const _JudgeTile({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.paired,
+    required this.card,
+    required this.controller,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool paired;
+  final StudyCard card;
+  final QuizController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final feedback = controller.phase == QuizPhase.feedback;
+    final isCorrectChoice = paired == card.judgePairCorrect;
+    final isChosen = controller.judgeChosen == paired;
+    final (background, border) = !feedback
+        ? (Colors.white, scheme.outlineVariant)
+        : isCorrectChoice
+            ? (const Color(0xFFE8F5E9), const Color(0xFF2E7D32))
+            : isChosen
+                ? (const Color(0xFFFFEBEE), scheme.error)
+                : (const Color(0xFFF5F5F5), scheme.outlineVariant);
+    return Material(
+      color: background,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: controller.canAnswer
+            ? () => controller.submitJudge(paired)
+            : null,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 18),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: border,
+              width: !feedback ? 1 : 1.5,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, size: 28),
+              const SizedBox(height: 6),
+              Text(label, style: const TextStyle(fontSize: 15)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SpellingInput extends StatefulWidget {
   const _SpellingInput({super.key, required this.controller});
 
@@ -520,58 +716,222 @@ class _FeedbackPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final answer = controller.lastAnswer;
-    final primary = answer?.card.item.primaryDefinition;
-    final correct = answer?.correct ?? false;
+    final card = answer?.card ?? controller.displayCard;
+    final primary = card?.item.primaryDefinition;
+    final rating = controller.selectedRating;
+    final correct = rating != AnswerRating.forgot;
+    final settles = controller.willSettle;
+    final interval = controller.intervalPreview;
     final scheme = Theme.of(context).colorScheme;
-    if (correct) {
-      final hesitated = controller.quality == 3;
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: const Color(0xFFE8F5E9),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          hesitated
-              ? '答对了 · 想了一下，下次 ${controller.nextIntervalDays} 天后'
-              : '答对了 · 下次 ${controller.nextIntervalDays} 天后',
-          style: const TextStyle(fontSize: 14, color: Color(0xFF1B5E20)),
-        ),
-      );
+
+    // AC-827：「下次 X 天后」只在结算那次出现；中途出现只说「本局还会再考」。
+    final String title;
+    if (!correct) {
+      title = '答错了。';
+    } else if (settles) {
+      title = rating == AnswerRating.fuzzy
+          ? '答对了 · 想了一下，下次 ${interval ?? '—'} 天后'
+          : '答对了 · 下次 ${interval ?? '—'} 天后';
+    } else {
+      title = '答对了 · 本局还会再考一次';
     }
+
+    final tone = correct
+        ? (const Color(0xFFE8F5E9), const Color(0xFF1B5E20))
+        : (const Color(0xFFFFEBEE), scheme.error);
+
+    final isSpellingQuestion = card?.type == QuestionType.spelling ||
+        card?.type == QuestionType.listenSpelling;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFEBEE),
+        color: tone.$1,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '答错了。正确释义：',
-            style: TextStyle(fontSize: 14, color: scheme.error),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(fontSize: 14, color: tone.$2),
+                ),
+              ),
+              if (!correct) const _RatingTag(label: '忘记', tone: _RatingTone.forgot),
+            ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                primary?.text ?? '',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
+                card?.item.word ?? '',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               ),
+              Text(primary?.text ?? '', style: const TextStyle(fontSize: 14)),
               if (primary != null) SourceTag(source: primary.source),
             ],
           ),
-          const SizedBox(height: 6),
-          const Text('这个词已加入错词本，明天会再出现。', style: TextStyle(fontSize: 12)),
+          if (isSpellingQuestion && !correct) ...[
+            const SizedBox(height: 4),
+            Text(
+              '差一点：你写的是 ${controller.chosenOption ?? ''}，'
+              '正确答案是 ${card?.item.word ?? ''}。',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+          if (card?.type == QuestionType.judge) ...[
+            const SizedBox(height: 4),
+            Text(
+              card!.judgePairCorrect
+                  ? '这条释义确实属于「${card.item.word}」。'
+                  : '这条释义不是「${card.item.word}」的释义。',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+          if (!settles && correct) ...[
+            const SizedBox(height: 4),
+            const Text(
+              '这个词本局还有一次，先不用记间隔。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+          if (controller.spellingHintShown && isSpellingQuestion) ...[
+            const SizedBox(height: 4),
+            const Text(
+              '已显示首字母提示，这题最高记为「模糊」。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+          // 三档自评：答错不给按钮；答对预选一档，可改选一次。
+          if (controller.showRatingChoices) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _RatingChoice(
+                  key: const ValueKey('rating-known'),
+                  label: '认识',
+                  tone: _RatingTone.known,
+                  selected: rating == AnswerRating.known,
+                  // 用了拼写提示：认识置灰，最高只能记「模糊」。
+                  onTap: controller.ratingLocked || controller.knownRatingDisabled
+                      ? null
+                      : () => controller.chooseRating(AnswerRating.known),
+                ),
+                _RatingChoice(
+                  key: const ValueKey('rating-fuzzy'),
+                  label: '模糊',
+                  tone: _RatingTone.fuzzy,
+                  selected: rating == AnswerRating.fuzzy,
+                  onTap: controller.ratingLocked
+                      ? null
+                      : () => controller.chooseRating(AnswerRating.fuzzy),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '这题答对了，你觉得自己是【认识】还是【模糊】？（预选已高亮，可直接继续）',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+enum _RatingTone { known, fuzzy, forgot }
+
+class _RatingChoice extends StatelessWidget {
+  const _RatingChoice({
+    super.key,
+    required this.label,
+    required this.tone,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final _RatingTone tone;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (accent, soft) = switch (tone) {
+      _RatingTone.known => (const Color(0xFF2E7D32), const Color(0xFFE8F5E9)),
+      _RatingTone.fuzzy => (const Color(0xFFB26A00), const Color(0xFFFFF4DB)),
+      _RatingTone.forgot => (scheme.error, const Color(0xFFFFEBEE)),
+    };
+    final solid = selected && tone == _RatingTone.known;
+    final disabled = onTap == null;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 96, minHeight: 44),
+      child: Material(
+        color: solid ? accent : (selected ? soft : Colors.white),
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: disabled ? scheme.outlineVariant : accent,
+                width: selected ? 1.6 : 1,
+              ),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: disabled
+                    ? scheme.onSurfaceVariant
+                    : (solid ? Colors.white : accent),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RatingTag extends StatelessWidget {
+  const _RatingTag({required this.label, required this.tone});
+
+  final String label;
+  final _RatingTone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final accent = switch (tone) {
+      _RatingTone.known => const Color(0xFF2E7D32),
+      _RatingTone.fuzzy => const Color(0xFFB26A00),
+      _RatingTone.forgot => scheme.error,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        border: Border.all(color: accent),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11, color: accent),
       ),
     );
   }

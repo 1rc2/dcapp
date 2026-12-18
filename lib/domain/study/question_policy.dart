@@ -4,17 +4,43 @@ library;
 import '../srs/sm2.dart';
 
 enum QuestionType {
-  wordToDefinition('word_to_definition'),
-  definitionToWord('definition_to_word'),
-  listening('listening'),
-  spelling('spelling'),
+  /// 认识：英文选释义。
+  wordToDefinition('en2def'),
+
+  /// 回忆：看义选词。
+  definitionToWord('def2en'),
+
+  /// 回忆：听音选义（0.6 新增，替代旧的「听音选词」）。
+  listenToDefinition('listen2def'),
+
+  /// 产出：单词拼写。
+  spelling('spell'),
+
+  /// 产出：听音拼写（默认关）。
+  listenSpelling('listen_spell'),
+
+  /// 保底：判断词义是否配对（锁定不可关）。
   judge('judge'),
+
+  /// 旧「听音选词」（音→形）已下线，仅用于读取 0.5 及更早的历史记录。
+  listening('listening'),
+
   matching('matching'),
   flashcard('flashcard');
 
   const QuestionType(this.dbValue);
   final String dbValue;
 }
+
+/// 0.6 题池内的六类题（不含已下线的旧听音选词）。
+const List<QuestionType> questionPoolTypes = [
+  QuestionType.wordToDefinition,
+  QuestionType.definitionToWord,
+  QuestionType.listenToDefinition,
+  QuestionType.spelling,
+  QuestionType.listenSpelling,
+  QuestionType.judge,
+];
 
 /// 规则：
 ///   1. 听力题依赖发音，无语音能力时移除；
@@ -31,10 +57,16 @@ AnswerTiming answerTimingFor({
   required QuestionType type,
   required int stemCharacters,
 }) {
-  if (type == QuestionType.listening) return AnswerTiming.extended;
-  // 拼写要敲字母，跟听音题一样给 12 秒，避免「打字慢」被误判为没掌握。
+  // 听音题与拼写题固定 12 秒；0.6 起这一档只决定反馈按钮的「预选高亮」，
+  // 不再直接决定 q（10 文档 §2.1）。
+  if (type == QuestionType.listening ||
+      type == QuestionType.listenToDefinition ||
+      type == QuestionType.listenSpelling) {
+    return AnswerTiming.extended;
+  }
   if (type == QuestionType.spelling) return AnswerTiming.extended;
-  if (type == QuestionType.definitionToWord && stemCharacters >= longDefinitionCharacterThreshold) {
+  if (type == QuestionType.definitionToWord &&
+      stemCharacters >= longDefinitionCharacterThreshold) {
     return AnswerTiming.extended;
   }
   return AnswerTiming.standard;

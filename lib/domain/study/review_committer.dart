@@ -27,7 +27,23 @@ abstract interface class ReviewCommitter {
     required DateTime reviewedAt,
     bool isNew = false,
 
-    /// 覆盖自动评分：拼写「只差一两个字母」按认识处理，但只给 q=3（间隔更保守）。
+    /// 覆盖自动评分：重复阶梯在「该词最后一次出现」时用汇总口径结算
+    /// （任一次答错 q=2 / 有犹豫 q=3 / 全秒答 q=4）。
     int? qualityOverride,
+
+    /// 本局会话 id：同一局同一个词只结算一次（唯一键幂等，07 §3）。
+    String? sessionId,
+
+    /// 0.6：结算时的最差自评档位（known / fuzzy / forgot）。
+    String? rating,
+
+    /// 0.6：本次结算折算的 q（2/3/4）。
+    int? qValue,
+
+    /// 拼写题是否用了提示。
+    bool usedHint = false,
+
+    /// 该词在本局的第几次出现（1 起）。
+    int? ladderIndex,
   });
 }

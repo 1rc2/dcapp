@@ -1,19 +1,28 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
+import '../../core/study_day.dart';
 import '../../domain/repositories/study_overview.dart';
+import '../../domain/settings/learning_preferences.dart';
+import '../../domain/study/quiz_plan.dart';
 import '../common/status_views.dart';
 
 /// P10 今日计划：每本词书独立配额，0 = 只复习；错词重练不占新词额度。
+///
+/// 0.6 起额外提供「今天只复习」开关（`today_new_override`，次日自动恢复）
+/// 与积压黄条；动态配额/自动降新词仍按规格留到 0.7。
 class PlanPage extends ConsumerWidget {
   const PlanPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final summary = ref.watch(studySummaryProvider);
+    final preferencesAsync = ref.watch(learningPreferencesProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('今日计划')),
       body: summary.when(
@@ -33,12 +42,32 @@ class PlanPage extends ConsumerWidget {
               onPrimary: () => context.go('/books'),
             );
           }
-          final newRemaining = data.books.fold<int>(0, (sum, book) => sum + book.newRemaining);
+          final preferences =
+              preferencesAsync.value ?? LearningPreferences.defaults;
+          final todayKey = studyDayKey(ref.read(clockProvider).now());
+          final newOverride = preferences.activeNewOverride(todayKey);
+          final onlyReview = newOverride == 0;
+
+          var planNewWords = 0;
+          var planReviewWords = 0;
+          for (final overview in data.books) {
+            final estimate = _estimateForBook(overview, newOverride: newOverride);
+            planNewWords += estimate.newWords;
+            planReviewWords += estimate.reviewWords;
+          }
+          final estimate = estimateQuizPlan(
+            newWords: planNewWords,
+            reviewWords: planReviewWords,
+          );
           final hasTask = data.books.any((book) => book.hasTodayTask);
           final firstBook = data.books.firstWhere(
             (book) => book.hasTodayTask,
             orElse: () => data.books.first,
           );
+          // 积压：待复习 > 新词上限 × 3 且 > 60（10 §6.1）。
+          final backlog = data.totalNewLimit > 0 &&
+              data.dueToday > data.totalNewLimit * 3 &&
+              data.dueToday > 60;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
@@ -58,8 +87,15 @@ class PlanPage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '待复习 ${data.dueToday} · 新词配额 $newRemaining · 错词 ${data.wrongTotal}',
+                      '待复习 ${data.dueToday} · 新词配额 $planNewWords · 错词 ${data.wrongTotal}',
                       style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      // 07 §5 / 10 §6.1：开始按钮上方必须给出题量与时长。
+                      '今天 $planNewWords 个新词 + $planReviewWords 个复习 '
+                      '≈ ${estimate.questions} 题 · 约 ${estimate.minutes} 分钟',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -72,33 +108,59 @@ class PlanPage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 12),
                     FilledButton.icon(
-                      onPressed: hasTask
-                          ? () => context.push('/quiz/${firstBook.book.id}')
-                          : () => context.push('/quiz/${firstBook.book.id}'),
+                      onPressed: () => context.push('/quiz/${firstBook.book.id}'),
                       icon: const Icon(Icons.play_arrow),
                       label: Text(hasTask ? '开始今日任务' : '再练 ${firstBook.book.name}'),
                     ),
                   ],
                 ),
               ),
-              if (newRemaining > 80)
-                const NoticeBar(
-                  message: '今天合计新词超过 80 个，预计要 45 分钟以上。想减一点可以把某本调到 0（只复习不学新词）。',
+              if (backlog)
+                NoticeBar(
+                  key: const ValueKey('backlog-notice'),
+                  message: '有 ${data.dueToday} 个词等着复习，建议今天先清一清（新词可以少学或不学）。',
+                  actionLabel: '今天只复习',
+                  onAction: () => _setTodayOnlyReview(
+                    context,
+                    ref,
+                    preferences,
+                    todayKey,
+                    onlyReview: true,
+                  ),
                 ),
-              if (newRemaining == 0)
-                const NoticeBar(
-                  message: '所有词书的新词上限都是 0，今天只复习。新词上限设 0 就是「只复习」模式。',
+              if (onlyReview)
+                NoticeBar(
+                  key: const ValueKey('only-review-notice'),
+                  message: '今天是只复习模式，明天会自动恢复学新词。',
+                  severity: NoticeSeverity.info,
+                  actionLabel: '恢复 ${data.totalNewLimit} 个新词',
+                  onAction: () => _setTodayOnlyReview(
+                    context,
+                    ref,
+                    preferences,
+                    todayKey,
+                    onlyReview: false,
+                  ),
+                ),
+              if (estimate.isHeavy)
+                NoticeBar(
+                  message: '今天题量偏多（约 ${estimate.questions} 题），可以把每日新词调低一些。',
+                  actionLabel: '去设置',
+                  onAction: () => showToast(context, '在下面的词书卡片里调低「每日新词」即可。'),
+                ),
+              if (estimate.isOverCap)
+                NoticeBar(
+                  message: '预计 ${estimate.questions} 题，超过单局 400 题上限：'
+                      '本次只做前 400 题，剩下的下次继续。',
                   severity: NoticeSeverity.info,
                 ),
-              for (final backlog in _backlogBooks(data.books))
+              if (newOverride == null && data.totalNewLimit > 80)
                 NoticeBar(
-                  message:
-                      '《${backlog.book.name}》积压了 ${backlog.stats.dueToday} 个待复习，'
-                      '已暂停给它加新词，先把复习消化掉再学新的。',
+                  message: '今天合计新词超过 80 个。想减一点可以把某本调到 0（只复习不学新词）。',
                 ),
               const SizedBox(height: 8),
               for (final overview in data.books) ...[
-                _PlanCard(overview: overview),
+                _PlanCard(overview: overview, newOverride: newOverride),
                 const SizedBox(height: 12),
               ],
               ExpansionTile(
@@ -107,8 +169,9 @@ class PlanPage extends ConsumerWidget {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                     child: Text(
-                      '答对的词下次出现时间会拉长（1 天 → 6 天 → 按熟练度递增）；'
-                      '答错的词明天会再出现。单局一题只判定一次，答错不当场重考。',
+                      '答对后由你选择【认识】或【模糊】，答错自动记为【忘记】；'
+                      '同一个词一天只结算一次，取当天最差的一档。'
+                      '答错的词明天会再出现。',
                       style: TextStyle(
                         fontSize: 12,
                         height: 1.5,
@@ -130,28 +193,59 @@ class PlanPage extends ConsumerWidget {
       ),
     );
   }
+
+  /// 今日只复习开关：只写当日字段，次日按 `override_date` 自动失效（10 §6.2）。
+  Future<void> _setTodayOnlyReview(
+    BuildContext context,
+    WidgetRef ref,
+    LearningPreferences preferences,
+    String todayKey, {
+    required bool onlyReview,
+  }) async {
+    final updated = onlyReview
+        ? preferences.copyWith(todayNewOverride: 0, overrideDate: todayKey)
+        : preferences.copyWith(
+            clearTodayNewOverride: true,
+            clearOverrideDate: true,
+          );
+    await ref.read(learningPreferencesRepositoryProvider).save(updated);
+    ref.invalidate(learningPreferencesProvider);
+    ref.invalidate(studySummaryProvider);
+    if (context.mounted) {
+      showToast(
+        context,
+        onlyReview ? '今天是只复习模式，明天自动恢复。' : '已恢复今日新词配额。',
+      );
+    }
+  }
 }
 
-/// 积压判定：待复习超过「复习上限 × 2.5」就认为进入雪崩区，先停新词。
-List<BookOverview> _backlogBooks(List<BookOverview> books) => books
-    .where(
-      (book) =>
-          book.book.dailyNewLimit > 0 &&
-          book.book.dailyReviewLimit > 0 &&
-          book.stats.dueToday > book.book.dailyReviewLimit * 2.5,
-    )
-    .toList(growable: false);
+/// 单本词书的今日题量预估，口径与刷题控制器开局一致（07 §5 / 10 §6.1）。
+QuizPlanEstimate _estimateForBook(
+  BookOverview overview, {
+  int? newOverride,
+}) {
+  final availableNew = math.max(0, overview.stats.total - overview.stats.learned);
+  var newWords = math.min(overview.newRemaining, availableNew);
+  if (newOverride != null) newWords = math.min(newWords, newOverride);
+  final reviewBudget =
+      math.max(0, overview.book.dailyReviewLimit - overview.reviewedToday);
+  final reviewWords = math.min(overview.stats.dueToday, reviewBudget);
+  return estimateQuizPlan(newWords: newWords, reviewWords: reviewWords);
+}
 
 class _PlanCard extends ConsumerWidget {
-  const _PlanCard({required this.overview});
+  const _PlanCard({required this.overview, this.newOverride});
 
   final BookOverview overview;
+  final int? newOverride;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final availableNew = overview.stats.total - overview.stats.learned;
     final limitUnreachable = overview.book.dailyNewLimit > availableNew;
+    final estimate = _estimateForBook(overview, newOverride: newOverride);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -178,6 +272,12 @@ class _PlanCard extends ConsumerWidget {
               '今日复习 ${overview.reviewedToday}/${overview.book.dailyReviewLimit} · '
               '待复习 ${overview.stats.dueToday} · 错词 ${overview.wrongCount}',
               style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              // 开局题量按「词 × 阶梯」算，同一批词会出 2~3 道题。
+              '预计 ${estimate.questions} 题 · 约 ${estimate.minutes} 分钟',
+              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
             ClipRRect(
@@ -228,15 +328,6 @@ class _PlanCard extends ConsumerWidget {
                         ),
                   icon: const Icon(Icons.add_circle_outline, size: 18),
                 ),
-                if (overview.stats.dueToday >
-                    overview.book.dailyReviewLimit * 2.5)
-                  Expanded(
-                    child: Text(
-                      '积压中，先复习',
-                      textAlign: TextAlign.right,
-                      style: TextStyle(fontSize: 11, color: scheme.error),
-                    ),
-                  ),
               ],
             ),
             const SizedBox(height: 8),

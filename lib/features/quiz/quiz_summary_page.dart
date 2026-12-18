@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../domain/settings/learning_preferences.dart';
 import '../../domain/study/question_policy.dart';
 import '../common/source_tag.dart';
 import 'quiz_models.dart';
@@ -16,6 +17,7 @@ class QuizSummaryPage extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final minutes = result.elapsed.inMinutes;
     final seconds = result.elapsed.inSeconds % 60;
+    final counts = result.ratingCounts;
 
     return Scaffold(
       appBar: AppBar(
@@ -33,7 +35,25 @@ class QuizSummaryPage extends StatelessWidget {
           ),
           Center(
             child: Text(
-              '${result.total} 题 · 用时 $minutes 分 ${seconds.toString().padLeft(2, '0')} 秒',
+              // 07 §4：三个数一起给，解释「为什么题比词多」。
+              '${result.totalWords} 个词 · ${result.total} 道题 · '
+              '正确率 ${(result.accuracy * 100).round()}%',
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          Center(
+            child: Text(
+              '用时 $minutes 分 ${seconds.toString().padLeft(2, '0')} 秒',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Center(
+            child: Text(
+              // 10 §2.4：三档分布按答题次数，正确率仍按题算。
+              '认识 ${counts[AnswerRating.known] ?? 0} · '
+              '模糊 ${counts[AnswerRating.fuzzy] ?? 0} · '
+              '忘记 ${counts[AnswerRating.forgot] ?? 0}',
               style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
             ),
           ),
@@ -166,11 +186,13 @@ class _TypeAccuracy extends StatelessWidget {
   }
 
   static String _label(QuestionType type) => switch (type) {
-        QuestionType.wordToDefinition => '看词选义',
+        QuestionType.wordToDefinition => '英文选释义',
         QuestionType.definitionToWord => '看义选词',
-        QuestionType.listening => '听音选词',
+        QuestionType.listenToDefinition => '听音选义',
         QuestionType.spelling => '拼写',
+        QuestionType.listenSpelling => '听音拼写',
         QuestionType.judge => '判断',
+        QuestionType.listening => '听音选词（旧）',
         QuestionType.matching => '配对',
         QuestionType.flashcard => '闪卡',
       };

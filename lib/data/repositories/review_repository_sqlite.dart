@@ -43,6 +43,22 @@ class SqliteReviewRepository implements ReviewRepository {
   }
 
   @override
+  Future<Map<String, int>> ratingCounts({String? bookId}) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      'SELECT rating, COUNT(*) AS c FROM review_log '
+      'WHERE rating IS NOT NULL'
+      '${bookId == null ? '' : ' AND word_book_id = ?'} '
+      'GROUP BY rating',
+      [?bookId],
+    );
+    return {
+      for (final row in rows)
+        row['rating'] as String: (row['c'] as num).toInt(),
+    };
+  }
+
+  @override
   Future<int> newLearnedToday(String bookId, DateTime now) async {
     final db = await _database.database;
     final rows = await db.rawQuery(

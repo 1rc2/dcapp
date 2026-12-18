@@ -414,6 +414,81 @@ void main() {
     expect(logs.single['duration_ms'], 4000);
   });
 
+  test('同一局同一词只结算一次：重复提交被唯一键挡住（AC-825/AC-836）', () async {
+    final book = await books.create(name: '重复结算');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\n'),
+    );
+    final item = (await items.pageByBook(book.id)).single;
+    final card = StudyCard(
+      item: item,
+      type: QuestionType.wordToDefinition,
+      isNew: true,
+    );
+
+    final first = await answerService.commitAnswer(
+      card: card,
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 16, 10),
+      isNew: true,
+      qualityOverride: 4,
+      sessionId: 'session_1',
+      rating: 'known',
+      qValue: 4,
+      ladderIndex: 3,
+    );
+    expect(first.advanced, isTrue);
+    expect(first.state.intervalDays, 1);
+
+    // 同一次会话的第二次提交：忽略，不重复写流水、不重复推进间隔。
+    final second = await answerService.commitAnswer(
+      card: card,
+      correct: false,
+      elapsed: const Duration(seconds: 3),
+      reviewedAt: DateTime(2026, 12, 16, 10, 1),
+      isNew: true,
+      qualityOverride: 2,
+      sessionId: 'session_1',
+    );
+    expect(second.advanced, isFalse);
+    expect(second.state.intervalDays, 1);
+
+    final db = await fixture.database.database;
+    final logs = await db.query(
+      'review_log',
+      where: 'word_item_id = ?',
+      whereArgs: [item.id],
+    );
+    expect(logs, hasLength(1));
+    expect(logs.single['quality'], 4);
+    // 0.6：作答日志带三档/题型/q/阶梯列。
+    expect(logs.single['rating'], 'known');
+    expect(logs.single['q_value'], 4);
+    expect(logs.single['used_hint'], 0);
+    expect(logs.single['ladder_index'], 3);
+    expect(logs.single['question_type'], QuestionType.wordToDefinition.dbValue);
+    final settled = await db.query(
+      'session_word_result',
+      where: 'session_id = ?',
+      whereArgs: ['session_1'],
+    );
+    expect(settled, hasLength(1));
+    expect((await loadItem(item.id)).lastReviewCorrect, isTrue);
+
+    // 换一局（不同 sessionId）仍然可以正常结算。
+    final other = await answerService.commitAnswer(
+      card: card,
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 17, 10),
+      qualityOverride: 4,
+      sessionId: 'session_2',
+    );
+    expect(other.advanced, isTrue);
+  });
+
   test('错词需跨日答对 2 次才出本（AC-1001~1004）', () async {
     final book = await books.create(name: '错词跨日');
     await commitService.commit(

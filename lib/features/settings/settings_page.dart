@@ -34,24 +34,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     ref.invalidate(appSettingsProvider);
   }
 
-  Future<void> _setSpeech({
-    bool? enabled,
-    double? rate,
-    String? locale,
-  }) async {
-    final settings = ref.read(settingsRepositoryProvider);
-    if (enabled != null) {
-      await settings.write(SettingKeys.ttsEnabled, enabled ? '1' : '0');
-    }
-    if (rate != null) {
-      await settings.write(SettingKeys.ttsRate, rate.toStringAsFixed(2));
-    }
-    if (locale != null) {
-      await settings.write(SettingKeys.ttsLocale, locale);
-    }
-    ref.invalidate(appSettingsProvider);
-  }
-
   /// 从备份恢复：先给当前数据再存一份，再覆盖，避免恢复错了没有退路。
   Future<void> _restoreBackup() async {
     final database = ref.read(appDatabaseProvider);
@@ -207,57 +189,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
               const Divider(height: 24),
-              const _SectionTitle('发音'),
-              SwitchListTile(
-                title: const Text('自动朗读'),
-                subtitle: const Text('听音题自动播放发音；关闭后听音题会换成看词选义。'),
-                value: snapshot.ttsEnabled,
-                onChanged: (value) => _setSpeech(enabled: value),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    const Text('语速'),
-                    Expanded(
-                      child: Slider(
-                        value: snapshot.ttsRate.clamp(0.2, 0.9).toDouble(),
-                        min: 0.2,
-                        max: 0.9,
-                        divisions: 14,
-                        label: snapshot.ttsRate.toStringAsFixed(2),
-                        onChanged: snapshot.ttsEnabled
-                            ? (value) => _setSpeech(rate: value)
-                            : null,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: Row(
-                  children: [
-                    const Text('口音'),
-                    const SizedBox(width: 12),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'en-US', label: Text('美音')),
-                        ButtonSegment(value: 'en-GB', label: Text('英音')),
-                      ],
-                      selected: {
-                        snapshot.ttsLocale == 'en-GB' ? 'en-GB' : 'en-US',
-                      },
-                      onSelectionChanged: snapshot.ttsEnabled
-                          ? (value) => _setSpeech(locale: value.first)
-                          : null,
-                      showSelectedIcon: false,
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                  ],
-                ),
+              const _SectionTitle('学习偏好'),
+              // 0.6 起发音/题型/拼写等偏好统一收进「学习偏好」页，避免两套口径。
+              ListTile(
+                title: const Text('学习偏好'),
+                subtitle: const Text('发音、题型开关、拼写范围与提示、选项数、词序。'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/settings/learning'),
               ),
               const Divider(height: 24),
               const _SectionTitle('AI 检验'),

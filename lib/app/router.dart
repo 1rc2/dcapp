@@ -17,6 +17,7 @@ import '../features/quiz/quiz_models.dart';
 import '../features/quiz/quiz_page.dart';
 import '../features/quiz/quiz_summary_page.dart';
 import '../features/search/search_page.dart';
+import '../features/settings/learning_preferences_page.dart';
 import '../features/settings/reminder_settings_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/settings/update_page.dart';
@@ -49,6 +50,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
       GoRoute(path: '/settings/ai', builder: (context, state) => const AiConfigPage()),
+      GoRoute(
+        path: '/settings/learning',
+        builder: (context, state) => const LearningPreferencesPage(),
+      ),
       GoRoute(
         path: '/settings/reminder',
         builder: (context, state) => const ReminderSettingsPage(),

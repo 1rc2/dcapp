@@ -23,13 +23,13 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('全新安装：直接执行当前基线，10 张表、无历史遗留列', () async {
+  test('全新安装：直接执行当前基线，12 张表、无历史遗留列', () async {
     final path = dbPath('fresh.db');
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 8);
-    expect(schemaVersion, 8);
+    expect(await db.getVersion(), 10);
+    expect(schemaVersion, 10);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -41,8 +41,10 @@ void main() {
       'ai_test_item',
       'ai_test_record',
       'app_setting',
+      'app_settings',
       'import_session',
       'review_log',
+      'session_word_result',
       'word_book',
       'word_definition',
       'word_item',
@@ -62,6 +64,29 @@ void main() {
       ]),
     );
     expect(itemColumns, isNot(contains('legacy_memory_level')));
+
+    // v10：作答日志补三档/题型/提示/阶梯列（旧记录 rating 为空）。
+    final logColumns = (await db.rawQuery(
+      'PRAGMA table_info(review_log)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      logColumns,
+      containsAll(['rating', 'q_value', 'used_hint', 'ladder_index']),
+    );
+    // v10：学习偏好单行表，默认行必须存在。
+    final prefsRows = await db.query('app_settings');
+    expect(prefsRows, hasLength(1));
+    final prefsRow = prefsRows.single;
+    expect(prefsRow['id'], 1);
+    expect(prefsRow['pron_accent'], 'us');
+    expect(prefsRow['auto_pron'], 'new');
+    expect(prefsRow['audio_questions'], 1);
+    expect(prefsRow['q_judge'], 1);
+    expect(prefsRow['q_listen_spell'], 0);
+    expect(prefsRow['spell_scope'], 'all');
+    expect(prefsRow['option_count'], 4);
+    expect(prefsRow['word_order'], 'book');
+    expect(prefsRow['today_new_override'], isNull);
 
     expect(itemColumns, isNot(contains('definition')));
 
@@ -102,7 +127,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 8);
+    expect(await reopened.getVersion(), 10);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -120,7 +145,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 8);
+    expect(await db.getVersion(), 10);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -163,7 +188,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 8);
+    expect(await restored.getVersion(), 10);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -256,7 +281,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 9');
+    await raw.execute('PRAGMA user_version = 11');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -266,12 +291,12 @@ void main() {
       throwsA(
         isA<DatabaseFailure>()
             .having((e) => e.message, 'message', contains('升级 App'))
-            .having((e) => e.message, 'message', contains('v8')),
+            .having((e) => e.message, 'message', contains('v10')),
       ),
     );
   });
 
-  test('v4 库增量升级到 v8：补官方词书列、复习上限、错词字段与导入顺序，旧数据保留', () async {
+  test('v4 库增量升级到 v10：补齐列与结算/偏好表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -312,7 +337,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 8);
+    expect(await db.getVersion(), 10);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -326,7 +351,66 @@ void main() {
       'PRAGMA table_info(word_item)',
     )).map((r) => r['name']).toSet();
     expect(itemColumns, containsAll(['correct_streak', 'last_correct_day']));
-    await appDb.close();
+
+    // v9：每词每局只结算一次的唯一键表。
+    final resultColumns = (await db.rawQuery(
+      'PRAGMA table_info(session_word_result)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      resultColumns,
+      containsAll(['session_id', 'word_item_id', 'settled_at', 'correct', 'quality']),
+    );
+    await db.insert('session_word_result', {
+      'session_id': 's1',
+      'word_item_id': 'old_w1',
+      'settled_at': 1,
+      'correct': 1,
+      'quality': 4,
+    });
+    // 同一局同一个词重复结算会被主键挡住（幂等）。
+    await db.rawInsert(
+      'INSERT OR IGNORE INTO session_word_result '
+      '(session_id, word_item_id, settled_at, correct, quality) VALUES (?, ?, ?, ?, ?)',
+      ['s1', 'old_w1', 2, 0, 2],
+    );
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery(
+          "SELECT COUNT(*) FROM session_word_result WHERE session_id = 's1'",
+        ),
+      ),
+      1,
+    );
+
+    // v10：升级后学习偏好有默认行，旧作答日志的新列为空值。
+    final prefsRows = await db.query('app_settings');
+    expect(prefsRows, hasLength(1));
+    expect(prefsRows.single['option_count'], 4);
+    expect(prefsRows.single['spell_scope'], 'all');
+    expect(prefsRows.single['today_new_override'], isNull);
+    // 升级后按旧格式插入（不带 rating/q_value 等新列），模拟历史记录。
+    await db.insert('review_log', {
+      'id': 'old_log',
+      'word_item_id': 'old_w1',
+      'word_book_id': 'old_book',
+      'question_type': 'word_to_definition',
+      'quality': 3,
+      'is_correct': 1,
+      'is_new': 0,
+      'reviewed_day': '2026-12-01',
+      'created_at': 1,
+    });
+    final oldLogs = await db.query(
+      'review_log',
+      where: 'id = ?',
+      whereArgs: ['old_log'],
+    );
+    expect(oldLogs, hasLength(1));
+    final oldLog = oldLogs.single;
+    expect(oldLog['rating'], isNull, reason: '旧记录的 rating 必须保持为空');
+    expect(oldLog['q_value'], isNull);
+    expect(oldLog['used_hint'], 0);
+    expect(oldLog['ladder_index'], isNull);    await appDb.close();
   });
 
   test('完整性检查可主动调用', () async {

@@ -40,14 +40,15 @@ class ReviewCommitService implements ReviewCommitter {
     required DateTime reviewedAt,
     bool isNew = false,
     int? qualityOverride,
+    String? sessionId,
+    String? rating,
+    int? qValue,
+    bool usedHint = false,
+    int? ladderIndex,
   }) async {
-    final quality =
-        qualityOverride ??
-        Sm2Scheduler.qualityFromAnswer(
-          correct: correct,
-          elapsed: elapsed,
-          timing: card.timing,
-        );
+    // 0.6：q 只来自三档自评；这里不再按时长兜底（AC-2310）。
+    // 调用方没给档位时按「答对=认识 / 答错=忘记」处理。
+    final quality = qualityOverride ?? (correct ? 4 : 2);
     final answer = StudyAnswer(
       card: card,
       correct: correct,
@@ -67,6 +68,39 @@ class ReviewCommitService implements ReviewCommitter {
     var advanced = true;
 
     await db.transaction((txn) async {
+      // 每词每局只结算一次：唯一键挡住重复提交（重试/连点/恢复）
+      if (sessionId != null) {
+        final inserted = await txn.rawInsert(
+          'INSERT OR IGNORE INTO session_word_result '
+          '(session_id, word_item_id, settled_at, correct, quality) '
+          'VALUES (?, ?, ?, ?, ?)',
+          [sessionId, card.item.id, reviewedAt.millisecondsSinceEpoch, correct ? 1 : 0, quality],
+        );
+        if (inserted == 0) {
+          final row = (await txn.query(
+            'word_item',
+            columns: [
+              'status', 'ease_factor', 'interval_days', 'repetitions', 'lapses',
+              'next_review_at', 'last_review_at',
+            ],
+            where: 'id = ?',
+            whereArgs: [card.item.id],
+            limit: 1,
+          )).first;
+          finalState = SchedulingState(
+            status: WordStatus.fromDb((row['status'] as String?) ?? WordStatus.newWord.dbValue),
+            easeFactor: (row['ease_factor'] as num?)?.toDouble() ?? 2.5,
+            intervalDays: (row['interval_days'] as num?)?.toInt() ?? 0,
+            repetitions: (row['repetitions'] as num?)?.toInt() ?? 0,
+            lapses: (row['lapses'] as num?)?.toInt() ?? 0,
+            nextReviewAt: _millisToDate(row['next_review_at']),
+            lastReviewAt: _millisToDate(row['last_review_at']),
+          );
+          advanced = false;
+          return;
+        }
+      }
+
       // 同一学习日重复作答同一词：流水照记，但不重复推进间隔（避免刷间隔）。
       final sameDay = await txn.query(
         'review_log',
@@ -152,6 +186,10 @@ class ReviewCommitService implements ReviewCommitter {
         'duration_ms': elapsed.inMilliseconds,
         'reviewed_day': dayKey,
         'created_at': reviewedAt.millisecondsSinceEpoch,
+        'rating': rating,
+        'q_value': qValue ?? quality,
+        'used_hint': usedHint ? 1 : 0,
+        'ladder_index': ladderIndex,
       });
       await txn.update(
         'word_item',

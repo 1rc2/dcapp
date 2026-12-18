@@ -128,6 +128,8 @@ class _StatsPageState extends ConsumerState<StatsPage> {
         ),
       ),
       const SizedBox(height: 16),
+      const _RatingDistribution(),
+      const SizedBox(height: 16),
       _MonthCalendar(activeDays: data.activeDays, now: now),
       const SizedBox(height: 12),
       Text(
@@ -198,6 +200,90 @@ class _StatsPageState extends ConsumerState<StatsPage> {
         const SizedBox(height: 10),
       ],
     ];
+  }
+}
+
+class _RatingDistribution extends ConsumerWidget {
+  const _RatingDistribution();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final counts = ref.watch(ratingCountsProvider).value;
+    final scheme = Theme.of(context).colorScheme;
+    final known = counts?['known'] ?? 0;
+    final fuzzy = counts?['fuzzy'] ?? 0;
+    final forgot = counts?['forgot'] ?? 0;
+    final total = known + fuzzy + forgot;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '自评分布',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const Spacer(),
+                Text(
+                  '从 0.6 起统计',
+                  style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (total == 0)
+              Text(
+                '还没有 0.6 之后的三档记录。旧版本作答的 rating 为空，不计入这里。',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              )
+            else ...[
+              Row(
+                children: [
+                  Expanded(child: _RatingMetric(label: '认识', value: known)),
+                  Expanded(child: _RatingMetric(label: '模糊', value: fuzzy)),
+                  Expanded(child: _RatingMetric(label: '忘记', value: forgot)),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '按答题次数统计；旧版本记录 rating 为空，不计入三档分布。',
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RatingMetric extends StatelessWidget {
+  const _RatingMetric({required this.label, required this.value});
+
+  final String label;
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '$value',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+        ),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
   }
 }
 

@@ -5,10 +5,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/di/providers.dart';
-import '../../core/settings_keys.dart';
+import '../../core/study_day.dart';
 import '../../domain/entities/word_book.dart';
 import '../../domain/entities/word_item.dart';
+import '../../domain/settings/learning_preferences.dart';
+import '../../domain/srs/sm2.dart';
 import '../../domain/study/question_policy.dart';
+import '../../domain/study/repetition_session.dart';
 import '../../domain/study/spelling_judge.dart';
 import '../../domain/study/study_session.dart';
 import '../../platform/tts/speech_service.dart';
@@ -16,7 +19,12 @@ import 'quiz_models.dart';
 
 enum QuizPhase { loading, error, question, feedback, finished }
 
-/// 单局刷题状态机：加载队列 → 出题 → 只判定一次 → 反馈 → 下一题。
+/// 单局刷题状态机：加载队列 → 出题 → 只判定一次 → 反馈（三档自评）→ 下一题。
+///
+/// 0.6 起 q 只由用户的三档选择决定（10 文档 §2）：
+///   * 答错 → 自动「忘记」q=2，不出现档位按钮；
+///   * 答对 → 预选【认识】/【模糊】（只看作答时长），用户可改选一次；
+///   * 同一词多次出现取最差档，结算时只写一次调度。
 class QuizController extends ChangeNotifier {
   QuizController({
     required WidgetRef ref,
@@ -34,71 +42,159 @@ class QuizController extends ChangeNotifier {
   String bookName = '';
   String? speechNotice;
 
-  /// 拼写题的容错提示（「只差 1 个字母」），只在本题反馈里显示。
-  String? spellingHint;
+  /// 本局题量被 400 题硬上限截断时的提示（AC-832）。
+  String? truncationNotice;
 
-  StudySession? session;
+  LearningPreferences preferences = LearningPreferences.defaults;
+  RepetitionSession? session;
   List<String> options = const [];
   String? correctOption;
   String? chosenOption;
+
+  /// 判断题选了「配对 / 不配对」，反馈时用来标红。
+  bool? judgeChosen;
+
+  /// 当前反馈里的自评档位（答对时由预选+用户改选决定；答错固定忘记）。
+  AnswerRating? selectedRating;
+
+  /// 用户已经改选过一次：AC-2307 只记第一次，之后锁定。
+  bool ratingLocked = false;
+
+  /// 最近一次真正提交的判定质量；中途出现（不结算）时为 null。
   int? quality;
+
+  /// 结算后的下次复习间隔；中途出现不显示（AC-827）。
   int? nextIntervalDays;
   StudyAnswer? lastAnswer;
+
+  /// 刚提交的这一次是否就是该词的结算（用于反馈文案）。
+  bool settledThisAnswer = false;
+
   bool speechAvailable = false;
 
   List<WordItem> _pool = const [];
-  final Set<String> _newIds = {};
+  List<WordItem> _newItems = const [];
+  List<WordItem> _dueItems = const [];
 
-  /// 本局可用的复习名额（受每日复习上限约束）与「积压保护」是否已停新词。
-  int _dueBudget = 40;
-  bool _newBlockedByBacklog = false;
+  /// 本局可用复习名额。
+  int _dueBudget = 0;
+  int _deferredWords = 0;
+
+  /// 一局的答案流水（按答题次数；结算时才写 review_log）。
+  final List<StudyAnswer> _answers = [];
+
+  /// 每个词在本局里累计用时（结算时写一次 duration_ms）。
+  final Map<String, Duration> _elapsedByItem = {};
+
+  /// 答错时用户选了什么：同一个词只留第一次，错词清单按词去重（AC-1001）。
   final Map<String, String> _chosenByItem = {};
+
+  /// 本局用过拼写提示的词（结算时 used_hint 写一次）。
+  final Set<String> _hintUsedItems = {};
+
+  String _sessionId = '';
   DateTime? _startedAt;
   DateTime? _shownAt;
-  Timer? _autoNext;
   bool _disposed = false;
 
-  /// 提交中：防止同一次作答被连点两次，重复写 review_log 与重复推进 SM-2。
+  /// 提交中：防止同一次作答被连点两次。
   bool _submitting = false;
 
   /// 下一题的防抖：快速连点不能跳过题目。
   DateTime? _lastAdvanceAt;
 
+  // ---- 答对后待提交的作答（等用户选档位再落库） ----
+  StudyCard? _pendingCard;
+  bool _pendingCorrect = false;
+  String _pendingChosen = '';
+  Duration _pendingElapsed = Duration.zero;
+  DateTime? _pendingReviewedAt;
+  bool _pendingUsedHint = false;
+  bool _pendingSettles = false;
+
   bool get canAnswer => phase == QuizPhase.question && !_submitting;
 
   StudyCard? get card => session?.current;
 
-  /// 反馈阶段继续用「已作答的那张卡」渲染题面。
-  ///
-  /// session.submit 提交后游标已经前进，直接读 [card] 会把下一题的题干
-  /// 套在本题的选项和解析上（看义选词会出现「释义是下一个词」的错位）。
+  /// 反馈阶段继续用「已作答的那张卡」渲染题面（0.4.3 修复）。
   StudyCard? get displayCard =>
-      phase == QuizPhase.feedback ? (lastAnswer?.card ?? card) : card;
-  int get answered => session?.answeredCount ?? 0;
-  int get total => session?.total ?? 0;
-  int get progressIndex => (answered + (phase == QuizPhase.feedback ? 0 : 1))
-      .clamp(1, total == 0 ? 1 : total)
-      .toInt();
-  bool get isListening => displayCard?.type == QuestionType.listening;
+      phase == QuizPhase.feedback ? (lastAnswer?.card ?? _pendingCard ?? card) : card;
 
-  bool get isSpelling => displayCard?.type == QuestionType.spelling;
+  /// 进度按「题」：已提交题数 + 当前正在作答/反馈的这一题。
+  int get answered => session?.answeredQuestions ?? 0;
+  int get total => session?.totalQuestions ?? 0;
+  int get totalWords => session?.totalWords ?? 0;
+  int get settledWords => session?.settledWords ?? 0;
+  int get progressIndex {
+    final inFlight = (_pendingCard != null || phase == QuizPhase.question) ? 1 : 0;
+    return (answered + inFlight).clamp(1, total == 0 ? 1 : total).toInt();
+  }
+
+  /// 题量 ≥ 20 时才显示 `x/y 词` 副信息，小局不挤（AC-828）。
+  bool get showWordProgress => total >= 20;
+
+  bool get isListenChoice => displayCard?.type == QuestionType.listenToDefinition;
+
+  /// 所有需要输入拼写的题型（单词拼写 / 听音拼写）。
+  bool get isSpelling =>
+      displayCard?.type == QuestionType.spelling ||
+      displayCard?.type == QuestionType.listenSpelling;
+
+  bool get isAudioSpelling =>
+      displayCard?.type == QuestionType.listenSpelling;
+
+  bool get isJudge => displayCard?.type == QuestionType.judge;
+
+  /// 拼写题是否展示了提示（展示即算用过，那次最高按模糊计）。
+  bool get spellingHintShown => preferences.spellHint && isSpelling;
+
+  /// 答对后是否显示三档按钮（答错只显示「继续」）。
+  bool get showRatingChoices =>
+      phase == QuizPhase.feedback && _pendingCard != null && _pendingCorrect;
+
+  /// 用了拼写提示的那次「认识」置灰，最高只能记「模糊」（10 §2.1）。
+  bool get knownRatingDisabled => _pendingCard != null && _pendingUsedHint;
+
+  /// 反馈是否是「结算那次」：决定要不要显示「下次 X 天后」。
+  bool get willSettle =>
+      _pendingCard != null ? _pendingSettles : settledThisAnswer;
+
+  /// 结算那次的间隔预览（用户改选档位会即时变化）。
+  int? get intervalPreview {
+    if (_pendingCard == null) return nextIntervalDays;
+    if (!_pendingSettles) return null;
+    final rating = selectedRating;
+    if (rating == null) return null;
+    final state = const Sm2Scheduler().review(
+      state: _pendingCard!.item.scheduling,
+      quality: rating.quality,
+      reviewedAt: _pendingReviewedAt ?? DateTime.now(),
+    );
+    return state.intervalDays;
+  }
 
   String get questionLabel => switch (displayCard?.type) {
     QuestionType.wordToDefinition => '看词选义',
     QuestionType.definitionToWord => '看义选词',
-    QuestionType.listening => '听音选词',
+    QuestionType.listenToDefinition => '听音选义',
     QuestionType.spelling => '拼写',
+    QuestionType.listenSpelling => '听音拼写',
+    QuestionType.judge => '判断配对',
+    QuestionType.listening => '听音选词',
     _ => '选择题',
   };
 
   String get questionText {
-    final current = card;
+    final current = displayCard;
     if (current == null) return '';
     return switch (current.type) {
       QuestionType.wordToDefinition => current.item.word,
-      QuestionType.definitionToWord || QuestionType.spelling =>
-        current.item.primaryDefinition?.text ?? '',
-      QuestionType.listening => '听发音，选出正确的单词',
+      QuestionType.definitionToWord ||
+      QuestionType.spelling => current.item.primaryDefinition?.text ?? '',
+      QuestionType.listenToDefinition ||
+      QuestionType.listenSpelling ||
+      QuestionType.listening => '听发音，选出正确的释义',
+      QuestionType.judge => current.item.word,
       _ => current.item.word,
     };
   }
@@ -109,6 +205,9 @@ class QuizController extends ChangeNotifier {
     _notify();
     try {
       final now = _ref.read(clockProvider).now();
+      preferences = await _ref
+          .read(learningPreferencesRepositoryProvider)
+          .load();
       final overview = await _ref
           .read(studyOverviewRepositoryProvider)
           .bookOverview(bookId, now: now);
@@ -118,6 +217,7 @@ class QuizController extends ChangeNotifier {
       }
       bookName = overview.book.name;
       _startedAt = now;
+      _sessionId = _ref.read(idGeneratorProvider).next();
       if (overview.book.state == BookState.removed) {
         _fail('这本词书已移出计划。重新加入后才能继续学，进度不会丢。');
         return;
@@ -128,43 +228,37 @@ class QuizController extends ChangeNotifier {
       }
 
       final repository = _ref.read(wordItemRepositoryProvider);
-      final List<WordItem> source;
       if (mode == QuizMode.wrong) {
-        source = await repository.wrongWords(bookId, limit: 30);
+        final source = await repository.wrongWords(bookId, limit: 30);
         if (source.isEmpty) {
           _fail('今天没有错词需要重练。');
           return;
         }
-        _pool = _uniqueWords(_withDefinitions(source));
+        _dueItems = _uniqueWords(_withDefinitions(source));
+        _newItems = const [];
       } else {
-        // 每日复习上限：到量后当天不再推复习，剩下的名额才给新词，
-        // 这样「休假一周回来」不会一次面对几百个到期词。
+        // 每日复习上限：到量后当天不再推复习，剩下的名额才给新词。
         final reviewBudget = math.max(
           0,
           overview.book.dailyReviewLimit - overview.reviewedToday,
         );
-        _dueBudget = math.min(40, reviewBudget);
-        // 积压保护：待复习超过上限的 2.5 倍时先不加新词，否则雪球只会越滚越大。
-        _newBlockedByBacklog =
-            overview.book.dailyReviewLimit > 0 &&
-            overview.stats.dueToday > overview.book.dailyReviewLimit * 2.5;
+        _dueBudget = reviewBudget;
+        // 「今天只复习」：只影响今日新词配额，次日自动恢复（10 §6.1）。
+        final todayOverride = preferences.activeNewOverride(studyDayKey(now));
+        final newQuota = todayOverride ?? overview.newRemaining;
         final due = _dueBudget == 0
             ? const <WordItem>[]
-            : await repository.dueQueue(bookId, now: now, limit: _dueBudget);
-        final newWords = (overview.newRemaining == 0 || _newBlockedByBacklog)
+            : await repository.dueQueue(
+                bookId,
+                now: now,
+                limit: _dueBudget,
+              );
+        final newWords = newQuota <= 0
             ? const <WordItem>[]
-            : await repository.newQueue(bookId, limit: overview.newRemaining);
-        for (final item in newWords) {
-          _newIds.add(item.id);
-        }
-        final merged = <String, WordItem>{};
-        for (final item in [...due, ...newWords]) {
-          merged.putIfAbsent(item.id, () => item);
-        }
-        _pool = _uniqueWords(
-          _withDefinitions(merged.values.toList(growable: false)),
-        );
-        if (sourceIsEmpty(due, newWords)) {
+            : await repository.newQueue(bookId, limit: newQuota);
+        _dueItems = _uniqueWords(_withDefinitions(due));
+        _newItems = _uniqueWords(_withDefinitions(newWords));
+        if (_dueItems.isEmpty && _newItems.isEmpty) {
           _fail(
             _emptyQueueMessage(
               dueToday: overview.stats.dueToday,
@@ -175,22 +269,39 @@ class QuizController extends ChangeNotifier {
         }
       }
 
-      if (_pool.length < 4) {
-        if (overview.missingDefinitionWords > 0 && _pool.isEmpty) {
-          _fail('这本词书里的词还没有释义，没法出题。先补齐释义再开始。');
-        } else {
-          _fail('这本词书只有 ${_pool.length} 个有释义的词，凑不出 4 个选项。至少需要 4 个词才能出选择题。');
-        }
+      // 按 word_key 去重：防御导入历史残留让同一个词在一局里出两次。
+      final merged = <String, WordItem>{};
+      for (final item in [..._dueItems, ..._newItems]) {
+        final key = item.wordKey.isNotEmpty ? item.wordKey : item.word.toLowerCase();
+        merged.putIfAbsent(key, () => item);
+      }
+      _pool = List.unmodifiable(merged.values);
+      if (_pool.isEmpty) {
+        _fail(
+          overview.missingDefinitionWords > 0
+              ? '这本词书里的词还没有释义，没法出题。先补齐释义再开始。'
+              : '这本词书里还没有可出题的词。',
+        );
         return;
       }
 
       await _probeSpeech();
-      final cards = _buildCards(now);
-      if (cards.length < 4) {
-        _fail('可用单词不足 4 个，凑不出 4 个选项。');
+      final queue = buildRepetitionQueue(
+        newWords: _newItems,
+        dueWords: _dueItems,
+        speechAvailable: speechAvailable,
+        preferences: preferences,
+      );
+      if (queue.isEmpty) {
+        _fail('可用单词不足，凑不出这一局。');
         return;
       }
-      session = StudySession(cards);
+      session = RepetitionSession(queue);
+      _deferredWords = math.max(0, _pool.length - session!.totalWords);
+      if (_deferredWords > 0) {
+        truncationNotice =
+            '本次只做前 ${session!.totalQuestions} 题，剩下的 $_deferredWords 个词下次继续。';
+      }
       _prepareQuestion();
       phase = QuizPhase.question;
       _notify();
@@ -200,10 +311,7 @@ class QuizController extends ChangeNotifier {
     }
   }
 
-  bool sourceIsEmpty(List<WordItem> due, List<WordItem> newWords) =>
-      due.isEmpty && newWords.isEmpty;
-
-  /// 队列为空的三种原因分开说，否则用户以为「没词可背」，其实是上限拦住了。
+  /// 队列为空的两种原因分开说，否则用户以为「没词可背」，其实是上限拦住了。
   String _emptyQueueMessage({
     required int dueToday,
     required int reviewLimit,
@@ -212,15 +320,9 @@ class QuizController extends ChangeNotifier {
       return '今天的复习量已经到上限（$reviewLimit 个）了，明天再继续。'
           '想一次多背点，可以在计划页把复习上限调高。';
     }
-    if (_newBlockedByBacklog && dueToday > 0) {
-      return '现在积压了 $dueToday 个待复习，先消化它们再加新词。'
-          '计划页可以调高「复习上限」，或明天再来。';
-    }
     return '今天没有要背的词了。要么明天的任务还没到，要么词书里的词都学完了。';
   }
 
-  /// 同一本书里理论上不会出现两个同词条；防御性按 word_key 去重，
-  /// 避免导入历史数据残留让同一个词在一局里出两次。
   List<WordItem> _uniqueWords(List<WordItem> items) {
     final seen = <String>{};
     final result = <WordItem>[];
@@ -238,299 +340,263 @@ class QuizController extends ChangeNotifier {
       })
       .toList(growable: false);
 
-  /// 读设置里的发音开关/语速/口音，再探测设备语音能力。
-  /// 关掉发音时不报「设备没语音」，而是明确说明是设置关的。
+  /// 按学习偏好注入发音配置：口音 / 语速 / 听音总开关。
   Future<void> _probeSpeech() async {
     final service = _ref.read(speechServiceProvider);
-    final enabled = await _readSettingBool(SettingKeys.ttsEnabled, true);
-    final rate = await _readSettingDouble(SettingKeys.ttsRate, 0.45);
-    final locale = await _readSetting(SettingKeys.ttsLocale, 'en-US');
+    final enabled = preferences.audioQuestions;
+    // 0.45 是本 App 的「标准语速」；偏好里的 1.0 / 0.75 作为倍率。
+    final rate = (0.45 * preferences.speechRate).clamp(0.2, 0.9).toDouble();
+    final locale = preferences.pronAccent.locale;
     try {
       await service.apply(
-        SpeechConfig(
-          enabled: enabled,
-          rate: rate.clamp(0.2, 0.9).toDouble(),
-          locale: locale,
-        ),
+        SpeechConfig(enabled: enabled, rate: rate, locale: locale),
       );
       final capability = await service
           .probe()
           .timeout(const Duration(seconds: 2));
       speechAvailable = capability.available;
-      if (!speechAvailable) {
-        speechNotice = enabled
-            ? '这台设备没有可用的英文语音，听音题已换成了看词选义。'
-            : '发音已在设置里关闭，听音题换成了看词选义。';
+      if (!enabled) {
+        speechNotice = '听音题已关闭，拼写和选义题不受影响。';
+      } else if (!speechAvailable) {
+        speechNotice = '这台设备没有可用的语音，听音题换成了看义选词。';
+      } else if (preferences.pronAccent == PronAccent.uk &&
+          capability.locale != 'en-GB') {
+        speechNotice = '这台设备没有英式语音，已用美式代替。';
       }
     } on Object {
       speechAvailable = false;
-      speechNotice = '这台设备没有可用的语音，听音题已换成了看词选义。';
+      speechNotice = '这台设备没有可用的语音，听音题换成了看义选词。';
     }
-  }
-
-  Future<String> _readSetting(String key, String fallback) async {
-    try {
-      return await _ref.read(settingsRepositoryProvider).read(key) ?? fallback;
-    } on Object {
-      return fallback;
-    }
-  }
-
-  Future<bool> _readSettingBool(String key, bool fallback) async {
-    try {
-      return await _ref
-          .read(settingsRepositoryProvider)
-          .readBool(key, fallback: fallback);
-    } on Object {
-      return fallback;
-    }
-  }
-
-  Future<double> _readSettingDouble(String key, double fallback) async {
-    final raw = await _readSetting(key, '$fallback');
-    return double.tryParse(raw) ?? fallback;
-  }
-
-  List<StudyCard> _buildCards(DateTime now) {
-    final byId = {for (final item in _pool) item.id: item};
-    final due = <StudyCard>[];
-    final newCards = <StudyCard>[];
-    for (final item in _pool) {
-      final isNew = _newIds.contains(item.id);
-      (isNew ? newCards : due).add(
-        StudyCard(
-          item: item,
-          type: QuestionType.wordToDefinition,
-          isNew: isNew,
-        ),
-      );
-    }
-    final selected = <StudyCard>[];
-    // 03 文档 P11：单局最多 40 题，超过建议分两次。
-    final limit = mode == QuizMode.wrong ? 30 : 40;
-    if (mode == QuizMode.wrong) {
-      for (final item in _pool.take(limit)) {
-        selected.add(
-          StudyCard(
-            item: item,
-            type: QuestionType.wordToDefinition,
-            isNew: false,
-          ),
-        );
-      }
-    } else {
-      // 今日任务：新词配额优先，剩余名额给到期复习。
-      // 旧实现是「复习先占满 40」，一旦积压到 40 个以上，新词永远排不进来，
-      // 计划页的「今日新词 0/20」就永久停在 0。现在给新词预留最多一半名额，
-      // 两类再交叉排列，避免「先连背 40 个旧词、最后才学新词」。
-      final newTake = newCards
-          .take(math.min(newCards.length, limit ~/ 2))
-          .toList(growable: false);
-      final dueTake = due
-          .take(
-            math.max(0, math.min(_dueBudget, limit - newTake.length)),
-          )
-          .toList(growable: false);
-      selected.addAll(_interleave(dueTake, newTake));
-    }
-
-    for (var index = 0; index < selected.length; index++) {
-      final card = selected[index];
-      selected[index] = StudyCard(
-        item: card.item,
-        type: _questionTypeFor(card, index),
-        isNew: card.isNew,
-      );
-    }
-    // 只保留 pool 中仍存在的词（防御性）
-    selected.removeWhere((card) => !byId.containsKey(card.item.id));
-    return selected;
-  }
-
-  /// 复习与新词交叉：每 2 个复习词插 1 个新词。
-  /// 新词集中出现在末尾时，用户往往在疲劳期学新词，记忆效果最差。
-  static List<StudyCard> _interleave(
-    List<StudyCard> due,
-    List<StudyCard> fresh,
-  ) {
-    if (fresh.isEmpty) return due;
-    if (due.isEmpty) return fresh;
-    final result = <StudyCard>[];
-    var dueIndex = 0;
-    var freshIndex = 0;
-    while (dueIndex < due.length || freshIndex < fresh.length) {
-      for (var i = 0; i < 2 && dueIndex < due.length; i++) {
-        result.add(due[dueIndex++]);
-      }
-      if (freshIndex < fresh.length) {
-        result.add(fresh[freshIndex++]);
-      }
-    }
-    return result;
-  }
-
-  /// 题型阶梯（防「划过去就算会」）：
-  ///   * 新词：英→中 / 中→英，偶尔听音，先把「认得」建立起来；
-  ///   * 已经复习过 2 次以上且间隔 ≥1 天：拼写与听音交替，能写出来才算真会。
-  /// 选择题只需要再认，拼写需要主动回忆，后者对长期记忆的收益明显更高。
-  QuestionType _questionTypeFor(StudyCard card, int index) {
-    if (mode == QuizMode.wrong) return QuestionType.wordToDefinition;
-    final scheduling = card.item.scheduling;
-    final mature =
-        scheduling.repetitions >= 2 && scheduling.intervalDays >= 1;
-    if (mature) {
-      return index.isEven
-          ? QuestionType.spelling
-          : (speechAvailable
-                ? QuestionType.listening
-                : QuestionType.definitionToWord);
-    }
-    if (index % 3 == 2 && speechAvailable) return QuestionType.listening;
-    return index.isEven
-        ? QuestionType.wordToDefinition
-        : QuestionType.definitionToWord;
   }
 
   void _prepareQuestion() {
     final current = card;
+    options = const [];
+    correctOption = null;
+    chosenOption = null;
+    judgeChosen = null;
+    quality = null;
+    nextIntervalDays = null;
+    lastAnswer = null;
+    settledThisAnswer = false;
+    selectedRating = null;
+    ratingLocked = false;
+    actionError = null;
+    _clearPending();
+    _shownAt = _ref.read(clockProvider).now();
     if (current == null) return;
+    // 拼写靠输入、判断靠对/错按钮，都不需要干扰项。
+    if (current.type == QuestionType.spelling ||
+        current.type == QuestionType.listenSpelling ||
+        current.type == QuestionType.judge) {
+      return;
+    }
     final correct = _answerText(current);
     final candidates = <String>{};
     for (final item in _pool) {
       if (item.id == current.item.id) continue;
       final text = switch (current.type) {
-        QuestionType.definitionToWord || QuestionType.listening => item.word,
+        QuestionType.definitionToWord => item.word,
         _ => item.primaryDefinition?.text ?? '',
       };
       if (text.isNotEmpty && text != correct) candidates.add(text);
     }
     final list = candidates.toList(growable: true);
     list.shuffle(math.Random(current.item.id.hashCode));
-    options = [correct, ...list.take(3)];
+    final optionCount = preferences.optionCount == 3 ? 3 : 4;
+    options = [correct, ...list.take(optionCount - 1)];
     options.shuffle(math.Random(current.type.index + current.item.id.hashCode));
     correctOption = correct;
-    chosenOption = null;
-    quality = null;
-    nextIntervalDays = null;
-    lastAnswer = null;
-    actionError = null;
-    spellingHint = null;
-    _shownAt = _ref.read(clockProvider).now();
   }
 
   String _answerText(StudyCard current) => switch (current.type) {
-    QuestionType.wordToDefinition => current.item.primaryDefinition?.text ?? '',
-    _ => current.item.word,
+    QuestionType.definitionToWord => current.item.word,
+    _ => current.item.primaryDefinition?.text ?? '',
   };
 
   Future<void> answer(String option) async {
     if (!canAnswer) return;
     final current = card;
     if (current == null) return;
-    await _commit(
+    if (current.type == QuestionType.spelling ||
+        current.type == QuestionType.listenSpelling ||
+        current.type == QuestionType.judge) {
+      return;
+    }
+    await _beginAnswer(
       current: current,
       correct: option == correctOption,
       chosen: option,
+      usedHint: false,
     );
   }
 
-  /// 拼写判定（对齐业界做法）：
-  ///   * 归一化后完全一致 → 正确；
-  ///   * 只差 1~2 个字母（按词长分级容错）→ 仍算「认识」，但只给 q=3，间隔更保守；
-  ///   * 其余 → 错误。
+  /// 判断题：`paired` 表示用户认为「这个单词和这条释义是一对」。
+  Future<void> submitJudge(bool paired) async {
+    if (!canAnswer) return;
+    final current = card;
+    if (current == null || current.type != QuestionType.judge) return;
+    judgeChosen = paired;
+    await _beginAnswer(
+      current: current,
+      correct: paired == current.judgePairCorrect,
+      chosen: paired ? '配对正确' : '不配对',
+      usedHint: false,
+    );
+  }
+
+  /// 拼写判定：忽略大小写与首尾空格后完全一致才算对（10 §2.5，不做模糊判分）。
   Future<void> submitSpelling(String input) async {
     if (!canAnswer) return;
     final current = card;
-    if (current == null || current.type != QuestionType.spelling) return;
+    if (current == null || !isSpelling) return;
     final trimmed = input.trim();
-    if (normalizeSpelling(trimmed).isEmpty) return;
-    final judgement = judgeSpelling(expected: current.item.word, input: trimmed);
-    if (!judgement.correct) {
-      await _commit(current: current, correct: false, chosen: trimmed);
+    if (normalizeSpelling(trimmed).isEmpty) {
+      actionError = '还没输入，先写一下再提交。';
+      _notify();
       return;
     }
-    if (judgement.nearMiss) {
-      spellingHint =
-          '只差 ${judgement.distance} 个字母：正确拼写是 ${current.item.word}。'
-          '本题按「认识」记，复习间隔会保守一点。';
-    }
-    await _commit(
+    final correct =
+        normalizeSpelling(trimmed) == normalizeSpelling(current.item.word);
+    await _beginAnswer(
       current: current,
-      correct: true,
+      correct: correct,
       chosen: trimmed,
-      qualityOverride: judgement.nearMiss ? 3 : null,
+      usedHint: spellingHintShown,
     );
   }
 
-  Future<void> _commit({
+  /// 用户改选档位：一题最多改一次，之后锁定（AC-2302 / AC-2307）。
+  void chooseRating(AnswerRating rating) {
+    if (!showRatingChoices || ratingLocked) return;
+    selectedRating =
+        _pendingUsedHint && rating == AnswerRating.known ? AnswerRating.fuzzy : rating;
+    ratingLocked = true;
+    _notify();
+  }
+
+  Future<void> _beginAnswer({
     required StudyCard current,
     required bool correct,
     required String chosen,
-    int? qualityOverride,
+    required bool usedHint,
   }) async {
-    _submitting = true;
-    _notify();
+    if (_submitting) return;
     final now = _ref.read(clockProvider).now();
-    final elapsed = _shownAt == null
-        ? Duration.zero
-        : now.difference(_shownAt!);
-    try {
-      final outcome = await _ref
-          .read(reviewCommitServiceProvider)
-          .commitAnswer(
-            card: current,
-            correct: correct,
-            elapsed: elapsed,
-            reviewedAt: now,
-            isNew: current.isNew,
-            qualityOverride: qualityOverride,
-          );
-      final answer = session!.submit(
-        correct: correct,
-        elapsed: elapsed,
-        reviewedAt: now,
-        qualityOverride: qualityOverride,
-      );
-      _chosenByItem[current.item.id] = chosen;
-      chosenOption = chosen;
-      quality = answer.quality;
-      lastAnswer = answer;
-      nextIntervalDays = outcome.state.intervalDays;
-      // 学习步骤：当天第一次学会的新词，本局隔 8 张再考一次（中→英）。
-      // 只对新卡生效，避免回炉卡被反复插回队列。
-      if (correct && current.isNew) {
-        session?.requeue(
-          StudyCard(
-            item: current.item,
-            type: QuestionType.definitionToWord,
-            isNew: false,
-          ),
-        );
-      }
+    final elapsed = _shownAt == null ? Duration.zero : now.difference(_shownAt!);
+    _pendingCard = current;
+    _pendingCorrect = correct;
+    _pendingChosen = chosen;
+    _pendingElapsed = elapsed;
+    _pendingReviewedAt = now;
+    _pendingUsedHint = usedHint;
+    _pendingSettles = !session!.hasRemainingSlotsAfterCurrent(current.item.id);
+    chosenOption = chosen;
+
+    if (correct) {
+      // 预选只看时长：≤ 阈值【认识】，> 阈值【模糊】；用了提示只能【模糊】。
+      final hesitant = elapsed > current.timing.threshold;
+      selectedRating =
+          (usedHint || hesitant) ? AnswerRating.fuzzy : AnswerRating.known;
+      ratingLocked = usedHint;
       phase = QuizPhase.feedback;
       _notify();
-      if (correct) {
-        _autoNext = Timer(const Duration(milliseconds: 800), advance);
-      }
-    } on Object catch (error) {
-      actionError = '提交失败，请再试一次。$error';
-      _notify();
-    } finally {
-      _submitting = false;
-      _notify();
+      return;
     }
+
+    selectedRating = AnswerRating.forgot;
+    phase = QuizPhase.feedback;
+    await _submitPending();
   }
 
-  void advance() {
-    // 用注入的时钟，测试与线上同一套时间口径（便于固定时间回归）。
+  Future<void> _submitPending() async {
+    final current = _pendingCard;
+    final rating = selectedRating;
+    if (current == null || rating == null) return;
+    final usedHint = _pendingUsedHint;
+    final elapsed = _pendingElapsed;
+    final reviewedAt = _pendingReviewedAt ?? _ref.read(clockProvider).now();
+    final result = session?.submit(rating: rating, usedHint: usedHint);
+    if (result == null) {
+      _clearPending();
+      return;
+    }
+    final attempt = StudyAnswer(
+      card: current,
+      correct: result.correct,
+      quality: rating.quality,
+      elapsed: elapsed,
+      timing: current.timing,
+      reviewedAt: reviewedAt,
+      rating: rating,
+      usedHint: usedHint,
+    );
+    _answers.add(attempt);
+    _elapsedByItem.update(
+      current.item.id,
+      (value) => value + elapsed,
+      ifAbsent: () => elapsed,
+    );
+    if (usedHint) _hintUsedItems.add(current.item.id);
+    if (!result.correct) {
+      _chosenByItem.putIfAbsent(current.item.id, () => _pendingChosen);
+    }
+    lastAnswer = attempt;
+    settledThisAnswer = result.settled;
+    quality = result.settled ? result.quality : null;
+    nextIntervalDays = null;
+    _clearPending();
+
+    if (result.settled) {
+      _submitting = true;
+      try {
+        // 只有该词最后一次出现才写调度；中途出现不碰 SM-2（AC-825）。
+        final outcome = await _ref
+            .read(reviewCommitServiceProvider)
+            .commitAnswer(
+              card: current,
+              correct: result.worstRating != AnswerRating.forgot,
+              elapsed: _elapsedByItem[current.item.id] ?? elapsed,
+              reviewedAt: reviewedAt,
+              isNew: current.isNew,
+              qualityOverride: result.quality,
+              sessionId: _sessionId,
+              rating: result.worstRating.dbValue,
+              qValue: result.quality,
+              usedHint: _hintUsedItems.contains(current.item.id),
+              ladderIndex: current.occurrence + 1,
+            );
+        nextIntervalDays = outcome.state.intervalDays;
+      } on Object catch (error) {
+        actionError = '提交失败，请再试一次。$error';
+      } finally {
+        _submitting = false;
+      }
+    }
+    _notify();
+  }
+
+  void _clearPending() {
+    _pendingCard = null;
+    _pendingCorrect = false;
+    _pendingChosen = '';
+    _pendingElapsed = Duration.zero;
+    _pendingReviewedAt = null;
+    _pendingUsedHint = false;
+    _pendingSettles = false;
+  }
+
+  Future<void> advance() async {
     final now = _ref.read(clockProvider).now();
     if (_lastAdvanceAt != null &&
         now.difference(_lastAdvanceAt!).inMilliseconds < 250) {
       return;
     }
     _lastAdvanceAt = now;
-    _autoNext?.cancel();
     if (phase == QuizPhase.finished) return;
+    if (phase == QuizPhase.feedback && _pendingCard != null) {
+      await _submitPending();
+    }
     final current = session;
     if (current == null) return;
     if (current.isFinished) {
@@ -544,34 +610,41 @@ class QuizController extends ChangeNotifier {
     _speakIfNeeded();
   }
 
+  /// 自动发音：听音题必播一次（不二次播放）；其它题型按「自动发音」偏好。
   void _speakIfNeeded() {
     final current = card;
-    if (current == null ||
-        current.type != QuestionType.listening ||
-        !speechAvailable) {
-      return;
+    if (current == null || !speechAvailable) return;
+    final isListen = current.type == QuestionType.listenToDefinition ||
+        current.type == QuestionType.listenSpelling;
+    if (!isListen) {
+      final auto = preferences.autoPron;
+      final shouldSpeak =
+          auto == AutoPron.all || (auto == AutoPron.newWords && current.isNew);
+      if (!shouldSpeak) return;
     }
     unawaited(_ref.read(speechServiceProvider).speak(current.item.word));
   }
 
   Future<void> replay() async {
-    final current = card;
+    final current = displayCard ?? card;
     if (current == null) return;
     await _ref.read(speechServiceProvider).speak(current.item.word);
   }
 
   QuizResult buildResult() {
-    final answers = session?.answers ?? const <StudyAnswer>[];
     final wrong = <QuizWrongEntry>[];
-    for (final answer in answers.where((answer) => !answer.correct)) {
+    final seen = <String>{};
+    for (final answer in _answers.where((answer) => !answer.correct)) {
+      final item = answer.card.item;
+      if (!seen.add(item.id)) continue;
       wrong.add(
         QuizWrongEntry(
-          word: answer.card.item.word,
-          correctText: answer.card.item.primaryDefinition?.text ?? '',
-          chosen: _chosenByItem[answer.card.item.id] ?? '（未记录）',
-          source: answer.card.item.primaryDefinition?.source,
+          word: item.word,
+          correctText: item.primaryDefinition?.text ?? '',
+          chosen: _chosenByItem[item.id] ?? '（未记录）',
+          source: item.primaryDefinition?.source,
           // 本次答错后 lapses 会 +1，所以用快照 +1 判断是否已是顽固词。
-          isStubborn: answer.card.item.scheduling.lapses + 1 >= 4,
+          isStubborn: item.scheduling.lapses + 1 >= 4,
         ),
       );
     }
@@ -579,10 +652,12 @@ class QuizController extends ChangeNotifier {
     return QuizResult(
       bookId: bookId,
       bookName: bookName,
-      answers: answers,
+      answers: List.unmodifiable(_answers),
       wrongEntries: wrong,
       startedAt: _startedAt ?? now,
       finishedAt: now,
+      totalWords: totalWords,
+      settledWords: settledWords,
     );
   }
 
@@ -599,7 +674,6 @@ class QuizController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _autoNext?.cancel();
     super.dispose();
   }
 }

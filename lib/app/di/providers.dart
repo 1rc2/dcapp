@@ -10,6 +10,7 @@ import '../../data/import/import_commit_service.dart';
 import '../../data/import/import_pipeline.dart';
 import '../../data/library/official_book_repository_sqlite.dart';
 import '../../data/repositories/book_word_index.dart';
+import '../../data/repositories/learning_preferences_repository_sqlite.dart';
 import '../../data/repositories/review_commit_service.dart';
 import '../../data/repositories/review_repository_sqlite.dart';
 import '../../data/repositories/settings_repository_sqlite.dart';
@@ -23,6 +24,7 @@ import '../../domain/repositories/export_port.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../../domain/search/search.dart';
+import '../../domain/settings/learning_preferences.dart';
 import '../../domain/study/review_committer.dart';
 import '../../platform/secure/key_store.dart';
 import '../../platform/tts/speech_service.dart';
@@ -85,11 +87,30 @@ final reviewRepositoryProvider = Provider<ReviewRepository>((ref) {
   );
 });
 
+/// 三档自评分布：只统计 0.6 起写入 rating 的记录（旧记录为 NULL）。
+final ratingCountsProvider = FutureProvider<Map<String, int>>((ref) {
+  return ref.watch(reviewRepositoryProvider).ratingCounts();
+});
+
 final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
   return SqliteSettingsRepository(
     database: ref.watch(appDatabaseProvider),
     clock: ref.watch(clockProvider),
   );
+});
+
+/// 学习偏好 v1（单行表 `app_settings`）。
+final learningPreferencesRepositoryProvider =
+    Provider<LearningPreferencesRepository>((ref) {
+  return SqliteLearningPreferencesRepository(
+    database: ref.watch(appDatabaseProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final learningPreferencesProvider =
+    FutureProvider<LearningPreferences>((ref) async {
+  return ref.watch(learningPreferencesRepositoryProvider).load();
 });
 
 final bookWordIndexProvider = Provider<BookWordIndexPort>((ref) {

@@ -84,6 +84,9 @@ abstract interface class ReviewRepository {
 
   Future<int> newLearnedToday(String bookId, DateTime now);
   Future<List<DailyCount>> dailyCounts({String? bookId, required DateTime from, required DateTime to});
+
+  /// 三档自评分布（0.6 起才有 rating，旧记录不计入）。
+  Future<Map<String, int>> ratingCounts({String? bookId});
 }
 
 class DailyCount {

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../entities/word_item.dart';
+import '../settings/learning_preferences.dart';
 import '../srs/sm2.dart';
 import 'question_policy.dart';
 
@@ -13,6 +14,10 @@ class StudyCard {
     required this.item,
     required this.type,
     this.isNew = false,
+    this.occurrence = 0,
+    this.judgePairCorrect = true,
+    this.judgeDefinitionText,
+    this.isReplay = false,
   });
 
   final WordItem item;
@@ -21,11 +26,26 @@ class StudyCard {
   /// 是否为本学习日首次出现的新词，落 `review_log.is_new`。
   final bool isNew;
 
+  /// 该词在本局内的第几次出现（0 起）。
+  final int occurrence;
+
+  /// 判断题：显示的释义是否与该词配对。
+  final bool judgePairCorrect;
+
+  /// 判断题展示的释义文本（可能是别的词的释义）。
+  final String? judgeDefinitionText;
+
+  /// 是否是答错后补插的回炉卡。
+  final bool isReplay;
+
   /// 题面长度：按「用户实际看到的题面」计算。
   ///   * 看义选词：题面是主释义；
   ///   * 看词选义 / 听音：题面是单词（听音另有固定 12 秒档）；
   /// 不能用主释义长度代替题面长度，否则长释义的看词选义会被误放宽。
   int get stemCharacters {
+    if (type == QuestionType.judge) {
+      return judgeDefinitionText?.runes.length ?? item.word.runes.length;
+    }
     if (type == QuestionType.definitionToWord) {
       final definition = item.primaryDefinition?.text;
       return (definition == null || definition.isEmpty) ? item.word.runes.length : definition.runes.length;
@@ -33,8 +53,9 @@ class StudyCard {
     return item.word.runes.length;
   }
 
-  AnswerTiming get timing =>
-      answerTimingFor(type: type, stemCharacters: stemCharacters);
+  AnswerTiming get timing => type == QuestionType.judge
+      ? AnswerTiming.extended
+      : answerTimingFor(type: type, stemCharacters: stemCharacters);
 }
 
 /// 一次作答的纯计算结果（不含持久化）。
@@ -46,6 +67,8 @@ class StudyAnswer {
     required this.elapsed,
     required this.timing,
     required this.reviewedAt,
+    this.rating,
+    this.usedHint = false,
   });
 
   final StudyCard card;
@@ -54,6 +77,12 @@ class StudyAnswer {
   final Duration elapsed;
   final AnswerTiming timing;
   final DateTime reviewedAt;
+
+  /// 0.6 起：用户自评档位（答错固定为忘记）；旧数据为 null。
+  final AnswerRating? rating;
+
+  /// 拼写题是否用了提示（用了提示的那次最高按模糊计）。
+  final bool usedHint;
 
   bool get isWrong => !correct;
 }
