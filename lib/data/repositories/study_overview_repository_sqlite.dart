@@ -160,8 +160,9 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       [today],
     );
 
+    // 列必须显式别名成 day：读取端统一用 row['day']，否则拿到的永远是 null。
     final dayRows = await db.rawQuery(
-      'SELECT DISTINCT reviewed_day FROM review_log ORDER BY reviewed_day DESC LIMIT 400',
+      'SELECT DISTINCT reviewed_day AS day FROM review_log ORDER BY reviewed_day DESC LIMIT 400',
     );
     final allDays = dayRows.map((row) => row['day'] as String).toSet();
 

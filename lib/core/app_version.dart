@@ -4,8 +4,8 @@
 /// 版本号不写死在多处，页面统一读这里的常量；发布时同步改 `pubspec.yaml`。
 library;
 
-const String appVersionName = '0.3.0';
-const int appVersionCode = 300;
+const String appVersionName = '0.3.1';
+const int appVersionCode = 301;
 
 /// 渠道：官网 / 应用商店。更新清单按渠道隔离，避免官网包推给商店包。
 const String appChannel = 'official';
