@@ -23,7 +23,8 @@ class BookOverview {
   /// 今日已学新词（review_log.is_new=1，按词去重）。
   final int learnedTodayNew;
 
-  /// 今日答过的词数（新词 + 复习）。
+  /// 今日复习词数：不含新词，也不含新词当天的回炉（学习步骤）二次作答。
+  /// 复习上限按这个数扣名额，否则「学了 20 个新词」会被误算成用掉 20 个复习名额。
   final int reviewedToday;
   final int wrongCount;
 

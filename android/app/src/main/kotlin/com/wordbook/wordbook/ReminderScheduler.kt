@@ -32,6 +32,7 @@ object ReminderScheduler {
     private const val KEY_MINUTE = "minute"
     private const val KEY_EXACT_USED = "exact_used"
     private const val KEY_ONLY_PENDING = "only_pending"
+    private const val KEY_LAST_DELIVERED_DAY = "last_delivered_day"
     private const val REQUEST_CODE = 4310
     private const val NOTIFICATION_ID = 4301
     private const val CHANNEL_NORMAL = "study_reminder_normal"
@@ -78,13 +79,19 @@ object ReminderScheduler {
         val hour = prefs.getInt(KEY_HOUR, 20)
         val minute = prefs.getInt(KEY_MINUTE, 30)
         val exact = prefs.getBoolean(KEY_EXACT_USED, false) && canScheduleExact(context)
+        // 同一天已经提醒过就不再补发：否则「20:30 提醒过，21:00 重启手机」
+        // 会命中 3 小时补发窗口，又弹一条。
+        val alreadyDeliveredToday =
+            prefs.getString(KEY_LAST_DELIVERED_DAY, null) == studyDayKey()
+        val catchUp = allowCatchUp && !alreadyDeliveredToday
         prefs.edit().putBoolean(KEY_EXACT_USED, exact).apply()
-        scheduleNext(context, hour, minute, exact, allowCatchUp)
+        scheduleNext(context, hour, minute, exact, catchUp)
     }
 
     fun deliver(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ENABLED, false)) return
+        prefs.edit().putString(KEY_LAST_DELIVERED_DAY, studyDayKey()).apply()
         val onlyPending = prefs.getBoolean(KEY_ONLY_PENDING, true)
         val counts = queryCounts(context)
         if (onlyPending && counts.first == 0 && counts.second == 0) {

@@ -9,6 +9,7 @@ import '../../core/settings_keys.dart';
 import '../../domain/entities/word_book.dart';
 import '../../domain/entities/word_item.dart';
 import '../../domain/study/question_policy.dart';
+import '../../domain/study/spelling_judge.dart';
 import '../../domain/study/study_session.dart';
 import '../../platform/tts/speech_service.dart';
 import 'quiz_models.dart';
@@ -246,7 +247,7 @@ class QuizController extends ChangeNotifier {
     }
   }
 
-  Future<String?> _readSetting(String key, String fallback) async {
+  Future<String> _readSetting(String key, String fallback) async {
     try {
       return await _ref.read(settingsRepositoryProvider).read(key) ?? fallback;
     } on Object {
@@ -266,7 +267,7 @@ class QuizController extends ChangeNotifier {
 
   Future<double> _readSettingDouble(String key, double fallback) async {
     final raw = await _readSetting(key, '$fallback');
-    return double.tryParse(raw ?? '') ?? fallback;
+    return double.tryParse(raw) ?? fallback;
   }
 
   List<StudyCard> _buildCards(DateTime now) {
@@ -420,76 +421,24 @@ class QuizController extends ChangeNotifier {
     if (!canAnswer) return;
     final current = card;
     if (current == null || current.type != QuestionType.spelling) return;
-    final expected = _normalizeSpelling(current.item.word);
-    final actual = _normalizeSpelling(input);
-    if (actual.isEmpty) return;
-    if (actual == expected) {
-      await _commit(current: current, correct: true, chosen: input.trim());
+    final trimmed = input.trim();
+    if (normalizeSpelling(trimmed).isEmpty) return;
+    final judgement = judgeSpelling(expected: current.item.word, input: trimmed);
+    if (!judgement.correct) {
+      await _commit(current: current, correct: false, chosen: trimmed);
       return;
     }
-    final distance = _damerauDistance(expected, actual);
-    if (distance <= _allowedTypos(expected.length)) {
+    if (judgement.nearMiss) {
       spellingHint =
-          '只差 $distance 个字母：正确拼写是 ${current.item.word}。'
+          '只差 ${judgement.distance} 个字母：正确拼写是 ${current.item.word}。'
           '本题按「认识」记，复习间隔会保守一点。';
-      await _commit(
-        current: current,
-        correct: true,
-        chosen: input.trim(),
-        qualityOverride: 3,
-      );
-      return;
     }
-    await _commit(current: current, correct: false, chosen: input.trim());
-  }
-
-  /// 归一化：全角空格/NBSP、弯引号、长短破折号、大小写、内部多余空白。
-  /// 不做「删掉撇号/连字符」这种全局替换（会把 don't 和 dont 混为一谈）。
-  static String _normalizeSpelling(String value) => value
-      .replaceAll(RegExp(r'[\u00A0\u3000]'), ' ')
-      .replaceAll('’', "'")
-      .replaceAll('‘', "'")
-      .replaceAll('–', '-')
-      .replaceAll('—', '-')
-      .trim()
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .toLowerCase();
-
-  /// 容错档位：≤4 个字母必须精确；5~7 容 1 个；≥8 容 2 个。
-  static int _allowedTypos(int length) {
-    if (length <= 4) return 0;
-    if (length <= 7) return 1;
-    return 2;
-  }
-
-  /// Damerau-Levenshtein：把相邻字母写反（teh → the）只算 1 次编辑。
-  static int _damerauDistance(String a, String b) {
-    final rows = a.length + 1;
-    final cols = b.length + 1;
-    final d = List.generate(rows, (_) => List<int>.filled(cols, 0));
-    for (var i = 0; i < rows; i++) {
-      d[i][0] = i;
-    }
-    for (var j = 0; j < cols; j++) {
-      d[0][j] = j;
-    }
-    for (var i = 1; i < rows; i++) {
-      for (var j = 1; j < cols; j++) {
-        final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
-        var value = math.min(
-          math.min(d[i - 1][j] + 1, d[i][j - 1] + 1),
-          d[i - 1][j - 1] + cost,
-        );
-        if (i > 1 &&
-            j > 1 &&
-            a.codeUnitAt(i - 1) == b.codeUnitAt(j - 2) &&
-            a.codeUnitAt(i - 2) == b.codeUnitAt(j - 1)) {
-          value = math.min(value, d[i - 2][j - 2] + 1);
-        }
-        d[i][j] = value;
-      }
-    }
-    return d[a.length][b.length];
+    await _commit(
+      current: current,
+      correct: true,
+      chosen: trimmed,
+      qualityOverride: judgement.nearMiss ? 3 : null,
+    );
   }
 
   Future<void> _commit({

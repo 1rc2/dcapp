@@ -10,6 +10,7 @@ import 'package:wordbook/data/import/import_pipeline.dart';
 import 'package:wordbook/data/import/text_table_parser.dart';
 import 'package:wordbook/data/repositories/review_commit_service.dart';
 import 'package:wordbook/data/repositories/review_repository_sqlite.dart';
+import 'package:wordbook/data/repositories/study_overview_repository_sqlite.dart';
 import 'package:wordbook/data/repositories/settings_repository_sqlite.dart';
 import 'package:wordbook/data/repositories/word_book_repository_sqlite.dart';
 import 'package:wordbook/data/repositories/word_item_repository_sqlite.dart';
@@ -543,17 +544,21 @@ void main() {
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 16, 10),
     );
+    // 关键：用「本局开始时的旧卡片」再交一次，模拟学习步骤回炉。
+    // 旧实现会把卡片里过期的调度写回库，把第一次答对算出的 1 天间隔清成 0。
     final second = await answerService.commitAnswer(
-      card: StudyCard(
-        item: await loadItem(item.id),
-        type: QuestionType.wordToDefinition,
-      ),
+      card: card,
       correct: true,
       elapsed: const Duration(seconds: 2),
       reviewedAt: DateTime(2026, 12, 16, 20),
     );
     expect(second.advanced, isFalse);
     expect(second.state.intervalDays, 1);
+
+    final persisted = await loadItem(item.id);
+    expect(persisted.scheduling.intervalDays, 1);
+    expect(persisted.scheduling.status, WordStatus.review);
+    expect(persisted.scheduling.nextReviewAt, isNotNull);
 
     final db = await fixture.database.database;
     final logs = await db.rawQuery(
@@ -565,6 +570,52 @@ void main() {
       await reviews.newLearnedToday(book.id, DateTime(2026, 12, 16, 22)),
       0,
     );
+  });
+
+  test('今日复习数不含新词与当天回炉（复习上限按它扣名额）', () async {
+    final book = await books.create(name: '复习口径');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\n'),
+    );
+    final item = (await items.pageByBook(book.id)).single;
+    final overviews = SqliteStudyOverviewRepository(database: fixture.database);
+
+    await answerService.commitAnswer(
+      card: StudyCard(item: item, type: QuestionType.wordToDefinition, isNew: true),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 16, 10),
+      isNew: true,
+    );
+    // 同一学习日回炉再答一次（isNew=false），仍不应计入「今日复习」。
+    await answerService.commitAnswer(
+      card: StudyCard(item: item, type: QuestionType.definitionToWord),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 16, 10, 5),
+    );
+
+    var overview = await overviews.bookOverview(
+      book.id,
+      now: DateTime(2026, 12, 16, 22),
+    );
+    expect(overview!.learnedTodayNew, 1);
+    expect(overview.reviewedToday, 0);
+
+    // 跨日再复习才计入复习数。
+    await answerService.commitAnswer(
+      card: StudyCard(item: await loadItem(item.id), type: QuestionType.wordToDefinition),
+      correct: true,
+      elapsed: const Duration(seconds: 2),
+      reviewedAt: DateTime(2026, 12, 17, 9),
+    );
+    overview = await overviews.bookOverview(
+      book.id,
+      now: DateTime(2026, 12, 17, 9, 1),
+    );
+    expect(overview!.learnedTodayNew, 0);
+    expect(overview.reviewedToday, 1);
   });
 
   test('学习日以 04:00 切分：凌晨 2 点算前一天', () async {

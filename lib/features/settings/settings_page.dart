@@ -106,6 +106,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       await database.restoreBackup(picked);
       ref.invalidate(booksOverviewProvider);
       ref.invalidate(studySummaryProvider);
+      ref.invalidate(bookOverviewProvider);
       ref.invalidate(officialBookCardsProvider);
       ref.invalidate(appSettingsProvider);
       if (mounted) showToast(context, '已恢复备份。');

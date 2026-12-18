@@ -189,27 +189,63 @@ class AppDatabase {
     return files;
   }
 
-  /// 从备份恢复：先关连接，再覆盖主库并清掉 -wal / -shm。
+  /// 从备份恢复：先校验版本，再关连接覆盖主库并清掉 -wal / -shm。
+  ///
+  /// 恢复是破坏性操作，因此做两道保险：
+  ///   * 备份版本高于当前 App 支持的版本 → 直接拒绝，绝不先删当前库；
+  ///   * 覆盖后自检失败 → 把恢复前的库原样还回去，别把用户留在打不开的库上。
   Future<void> restoreBackup(File backup) async {
     if (!await backup.exists()) {
       throw FileSystemException('备份文件不存在', backup.path);
     }
-    await close();
-    final path = await databasePath;
-    await Directory(p.dirname(path)).create(recursive: true);
-
-    for (final suffix in const ['', '-wal', '-shm']) {
-      final target = File('$path$suffix');
-      if (await target.exists()) await target.delete();
+    final backupVersion = await _readUserVersion(_resolvedFactory, backup.path);
+    if (backupVersion > schemaVersion) {
+      throw DatabaseFailure(newerSchemaMessage(backupVersion));
     }
-    await backup.copy(path);
+    if (backupVersion < baselineSchemaVersion && await backup.length() > 0) {
+      throw DatabaseFailure(legacySchemaMessage(backupVersion));
+    }
 
-    final wal = File('${backup.path}-wal');
-    if (await wal.exists()) await wal.copy('$path-wal');
-    final shm = File('${backup.path}-shm');
-    if (await shm.exists()) await shm.copy('$path-shm');
+    final path = await databasePath;
+    final rollbackDir = await Directory.systemTemp.createTemp('wordbook_restore_');
+    const suffixes = ['', '-wal', '-shm'];
+    for (final suffix in suffixes) {
+      final source = File('$path$suffix');
+      if (await source.exists()) {
+        await source.copy(p.join(rollbackDir.path, 'wordbook.db$suffix'));
+      }
+    }
 
-    // 恢复完立刻自检：备份文件损坏要在此时报出来，而不是等下次打开才崩。
-    await verifyIntegrity();
+    try {
+      await close();
+      await Directory(p.dirname(path)).create(recursive: true);
+      for (final suffix in suffixes) {
+        final target = File('$path$suffix');
+        if (await target.exists()) await target.delete();
+      }
+      await backup.copy(path);
+      final wal = File('${backup.path}-wal');
+      if (await wal.exists()) await wal.copy('$path-wal');
+      final shm = File('${backup.path}-shm');
+      if (await shm.exists()) await shm.copy('$path-shm');
+
+      // 恢复完立刻自检：备份文件损坏要在此时报出来，而不是等下次打开才崩。
+      await verifyIntegrity();
+    } on Object {
+      await close();
+      for (final suffix in suffixes) {
+        final target = File('$path$suffix');
+        if (await target.exists()) await target.delete();
+        final staged = File(p.join(rollbackDir.path, 'wordbook.db$suffix'));
+        if (await staged.exists()) await staged.copy('$path$suffix');
+      }
+      rethrow;
+    } finally {
+      try {
+        await rollbackDir.delete(recursive: true);
+      } on Object {
+        // 临时目录清不掉不影响恢复结果。
+      }
+    }
   }
 }

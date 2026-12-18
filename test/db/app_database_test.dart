@@ -62,6 +62,7 @@ void main() {
       ]),
     );
     expect(itemColumns, isNot(contains('legacy_memory_level')));
+
     expect(itemColumns, isNot(contains('definition')));
 
     final providerColumns = (await db.rawQuery(
@@ -73,7 +74,10 @@ void main() {
     final bookColumns = (await db.rawQuery(
       'PRAGMA table_info(word_book)',
     )).map((r) => r['name']).toSet();
-    expect(bookColumns, containsAll(['source_book_id', 'state']));
+    expect(
+      bookColumns,
+      containsAll(['source_book_id', 'state', 'daily_review_limit']),
+    );
 
     // 不再使用版本戳文件，版本以 PRAGMA user_version 为准
     expect(await File('$path.schema').exists(), isFalse);
@@ -98,7 +102,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 6);
+    expect(await reopened.getVersion(), 7);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -116,7 +120,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 6);
+    expect(await db.getVersion(), 7);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -159,7 +163,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 6);
+    expect(await restored.getVersion(), 7);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -322,6 +326,73 @@ void main() {
     );
     await appDb.database;
     await expectLater(appDb.verifyIntegrity(), completes);
+    await appDb.close();
+  });
+
+  test('恢复：更高版本的备份直接拒绝，当前库不受影响', () async {
+    final path = dbPath('restore_newer.db');
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    await db.insert('word_book', {
+      'id': 'current',
+      'name': '当前数据',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await appDb.close();
+
+    final newerPath = dbPath('newer_backup.db');
+    final newer = await databaseFactoryFfi.openDatabase(newerPath);
+    await newer.execute('PRAGMA user_version = ${schemaVersion + 1}');
+    await newer.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
+    await newer.close();
+
+    await expectLater(
+      appDb.restoreBackup(File(newerPath)),
+      throwsA(isA<DatabaseFailure>()),
+    );
+
+    final reopened = await appDb.database;
+    expect(
+      Sqflite.firstIntValue(
+        await reopened.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'current'"),
+      ),
+      1,
+    );
+    await appDb.close();
+  });
+
+  test('恢复：自检失败会把恢复前的库还回去', () async {
+    final path = dbPath('restore_rollback.db');
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    await db.insert('word_book', {
+      'id': 'keep_me',
+      'name': '恢复前数据',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await appDb.close();
+
+    // 版本戳合法但结构残缺（缺 word_definition 表），自检必然失败。
+    final brokenPath = dbPath('broken_backup.db');
+    final broken = await databaseFactoryFfi.openDatabase(brokenPath);
+    await broken.execute('PRAGMA user_version = $schemaVersion');
+    await broken.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
+    await broken.close();
+
+    await expectLater(appDb.restoreBackup(File(brokenPath)), throwsA(anything));
+
+    final reopened = await appDb.database;
+    expect(await reopened.getVersion(), schemaVersion);
+    expect(
+      Sqflite.firstIntValue(
+        await reopened.rawQuery("SELECT COUNT(*) FROM word_book WHERE id = 'keep_me'"),
+      ),
+      1,
+    );
     await appDb.close();
   });
 }

@@ -1,6 +1,7 @@
 import '../../core/clock.dart';
 import '../../core/ids.dart';
 import '../../core/study_day.dart';
+import '../../domain/entities/word_item.dart';
 import '../../domain/srs/sm2.dart';
 import '../../domain/study/review_committer.dart';
 import '../../domain/study/study_session.dart';
@@ -62,6 +63,7 @@ class ReviewCommitService implements ReviewCommitter {
     );
     final dayKey = studyDayKey(reviewedAt, dayStartHour: dayStartHour);
     final db = await _database.database;
+    SchedulingState? finalState;
     var advanced = true;
 
     await db.transaction((txn) async {
@@ -75,13 +77,18 @@ class ReviewCommitService implements ReviewCommitter {
       );
       advanced = sameDay.isEmpty;
 
-      final state = advanced ? advancedState : card.item.scheduling;
-
       // 错词出本规则（04 AC-1001~1004）：答错进本；之后必须「跨学习日」
       // 连续答对 2 次才出本。同一天连刷两次不能出本，防止作弊式刷词。
       final current = await txn.query(
         'word_item',
         columns: [
+          'status',
+          'ease_factor',
+          'interval_days',
+          'repetitions',
+          'lapses',
+          'next_review_at',
+          'last_review_at',
           'last_review_correct',
           'correct_streak',
           'last_correct_day',
@@ -94,6 +101,23 @@ class ReviewCommitService implements ReviewCommitter {
       final currentRow = current.isEmpty
           ? const <String, Object?>{}
           : current.first;
+      // 同一天重复作答（学习步骤回炉 / 手动再练）必须沿用库里已有的调度，
+      // 不能用卡片的旧快照：卡片可能是本局开始时的状态，写回去会把第一次
+      // 答对刚算出的间隔清成 0，第二天又被当成新词。
+      final SchedulingState currentState = SchedulingState(
+        status: WordStatus.fromDb(
+          (currentRow['status'] as String?) ?? WordStatus.newWord.dbValue,
+        ),
+        easeFactor: (currentRow['ease_factor'] as num?)?.toDouble() ?? 2.5,
+        intervalDays: (currentRow['interval_days'] as num?)?.toInt() ?? 0,
+        repetitions: (currentRow['repetitions'] as num?)?.toInt() ?? 0,
+        lapses: (currentRow['lapses'] as num?)?.toInt() ?? 0,
+        nextReviewAt: _millisToDate(currentRow['next_review_at']),
+        lastReviewAt: _millisToDate(currentRow['last_review_at']),
+      );
+      final state = advanced ? advancedState : currentState;
+      finalState = state;
+
       final previousCorrect = (currentRow['last_review_correct'] as num?)
           ?.toInt();
       final previousStreak =
@@ -155,11 +179,16 @@ class ReviewCommitService implements ReviewCommitter {
 
     return ReviewCommitOutcome(
       answer: answer,
-      state: advanced ? advancedState : card.item.scheduling,
+      state: finalState ?? advancedState,
       advanced: advanced,
     );
   }
 
   /// 供上层在需要「用时钟的时间」时使用，避免 UI 自己拼 DateTime.now()。
   DateTime now() => _clock.now();
+}
+
+DateTime? _millisToDate(Object? value) {
+  final millis = (value as num?)?.toInt();
+  return millis == null ? null : DateTime.fromMillisecondsSinceEpoch(millis);
 }

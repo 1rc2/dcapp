@@ -70,11 +70,15 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
                 COUNT(*) AS total_reviews,
                 COALESCE(SUM(is_correct), 0) AS correct_reviews,
                 COUNT(DISTINCT CASE WHEN reviewed_day = ? AND is_new = 1 THEN word_item_id END) AS new_today,
-                COUNT(DISTINCT CASE WHEN reviewed_day = ? THEN word_item_id END) AS reviewed_today,
+                COUNT(DISTINCT CASE WHEN reviewed_day = ? AND is_new = 0
+                  AND word_item_id NOT IN (
+                    SELECT l2.word_item_id FROM review_log l2
+                    WHERE l2.reviewed_day = ? AND l2.is_new = 1
+                  ) THEN word_item_id END) AS reviewed_today,
                 MAX(created_at) AS last_at
          FROM review_log
          GROUP BY word_book_id''',
-      [today, today],
+      [today, today, today],
     );
 
     final itemsByBook = {
