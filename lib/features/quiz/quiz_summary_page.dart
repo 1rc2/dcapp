@@ -88,6 +88,17 @@ class QuizSummaryPage extends StatelessWidget {
                   ),
                 ),
               ),
+            if (result.wrongEntries.any((entry) => entry.isStubborn))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  '其中 '
+                  '${result.wrongEntries.where((entry) => entry.isStubborn).length} '
+                  '个词已经错了 4 次以上（顽固词）。再刷同样的题收益很低，'
+                  '建议去词书详情给它补一条自己的助记或例句。',
+                  style: TextStyle(fontSize: 12, color: scheme.error),
+                ),
+              ),
             Text(
               '已加入错词本，明天重练。',
               style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),

@@ -9,12 +9,16 @@ class QuizWrongEntry {
     required this.correctText,
     required this.chosen,
     required this.source,
+    this.isStubborn = false,
   });
 
   final String word;
   final String correctText;
   final String chosen;
   final DefinitionSource? source;
+
+  /// 顽固词：这个词已经累计错了 4 次以上，光靠重复刷已经记不住了。
+  final bool isStubborn;
 }
 
 class QuizResult {

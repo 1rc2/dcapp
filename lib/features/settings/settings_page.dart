@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -32,11 +34,93 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     ref.invalidate(appSettingsProvider);
   }
 
-  Future<void> _export({required bool excel}) async {
+  Future<void> _setSpeech({
+    bool? enabled,
+    double? rate,
+    String? locale,
+  }) async {
+    final settings = ref.read(settingsRepositoryProvider);
+    if (enabled != null) {
+      await settings.write(SettingKeys.ttsEnabled, enabled ? '1' : '0');
+    }
+    if (rate != null) {
+      await settings.write(SettingKeys.ttsRate, rate.toStringAsFixed(2));
+    }
+    if (locale != null) {
+      await settings.write(SettingKeys.ttsLocale, locale);
+    }
+    ref.invalidate(appSettingsProvider);
+  }
+
+  /// 从备份恢复：先给当前数据再存一份，再覆盖，避免恢复错了没有退路。
+  Future<void> _restoreBackup() async {
+    final database = ref.read(appDatabaseProvider);
+    try {
+      final backups = await database.listBackups();
+      if (!mounted) return;
+      if (backups.isEmpty) {
+        showToast(context, '还没有可恢复的备份。每次升级数据库前会自动备份一次。');
+        return;
+      }
+      final picked = await showModalBottomSheet<File>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text('选择要恢复的备份', style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+              for (final file in backups)
+                ListTile(
+                  title: Text(_formatDate(file.statSync().modified)),
+                  subtitle: Text(file.path.split('/').last),
+                  onTap: () => Navigator.pop(sheetContext, file),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (picked == null || !mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('恢复这份备份？'),
+          content: const Text('当前数据会先自动备份一份，然后用这份备份覆盖。恢复后回到词书页查看。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('恢复'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      await database.backupDatabase();
+      await database.restoreBackup(picked);
+      ref.invalidate(booksOverviewProvider);
+      ref.invalidate(studySummaryProvider);
+      ref.invalidate(officialBookCardsProvider);
+      ref.invalidate(appSettingsProvider);
+      if (mounted) showToast(context, '已恢复备份。');
+    } on Object catch (error) {
+      if (mounted) showToast(context, '恢复失败：$error');
+    }
+  }
+
+  Future<void> _export({bool excel = false, bool anki = false}) async {
     setState(() => _exporting = true);
     try {
       final service = ref.read(exportPortProvider);
-      final outcome = excel
+      final outcome = anki
+          ? await service.exportAnkiTsv()
+          : excel
           ? await service.exportXlsx()
           : await service.exportTxt();
       final saved = await saveExportFile(
@@ -122,6 +206,59 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
               const Divider(height: 24),
+              const _SectionTitle('发音'),
+              SwitchListTile(
+                title: const Text('自动朗读'),
+                subtitle: const Text('听音题自动播放发音；关闭后听音题会换成看词选义。'),
+                value: snapshot.ttsEnabled,
+                onChanged: (value) => _setSpeech(enabled: value),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    const Text('语速'),
+                    Expanded(
+                      child: Slider(
+                        value: snapshot.ttsRate.clamp(0.2, 0.9).toDouble(),
+                        min: 0.2,
+                        max: 0.9,
+                        divisions: 14,
+                        label: snapshot.ttsRate.toStringAsFixed(2),
+                        onChanged: snapshot.ttsEnabled
+                            ? (value) => _setSpeech(rate: value)
+                            : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Row(
+                  children: [
+                    const Text('口音'),
+                    const SizedBox(width: 12),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'en-US', label: Text('美音')),
+                        ButtonSegment(value: 'en-GB', label: Text('英音')),
+                      ],
+                      selected: {
+                        snapshot.ttsLocale == 'en-GB' ? 'en-GB' : 'en-US',
+                      },
+                      onSelectionChanged: snapshot.ttsEnabled
+                          ? (value) => _setSpeech(locale: value.first)
+                          : null,
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 24),
               const _SectionTitle('AI 检验'),
               _AiSection(availability: ref.watch(aiAvailabilityProvider)),
               const Divider(height: 24),
@@ -151,6 +288,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 subtitle: const Text('A=单词、B=主释义、C=补充释义、D=来源；再次导入只会读 A/B 列。'),
                 trailing: const Icon(Icons.table_view_outlined),
                 onTap: _exporting ? null : () => _export(excel: true),
+              ),
+              ListTile(
+                title: const Text('导出 Anki 卡片（TSV）'),
+                subtitle: const Text('首列单词、次列释义，可直接导入 Anki。换 App 也能把词表带走。'),
+                trailing: const Icon(Icons.memory_outlined),
+                onTap: _exporting ? null : () => _export(anki: true),
+              ),
+              ListTile(
+                title: const Text('从备份恢复'),
+                subtitle: const Text('升级数据库前会自动备份；恢复前也会先备份当前数据。'),
+                trailing: const Icon(Icons.restore),
+                onTap: _restoreBackup,
               ),
               const Divider(height: 24),
               const _SectionTitle('提醒'),

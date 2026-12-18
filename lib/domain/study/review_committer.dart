@@ -26,5 +26,8 @@ abstract interface class ReviewCommitter {
     required Duration elapsed,
     required DateTime reviewedAt,
     bool isNew = false,
+
+    /// 覆盖自动评分：拼写「只差一两个字母」按认识处理，但只给 q=3（间隔更保守）。
+    int? qualityOverride,
   });
 }

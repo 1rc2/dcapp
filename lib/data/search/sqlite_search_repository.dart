@@ -302,6 +302,7 @@ class SqliteSearchRepository implements SearchRepository {
         'description': null,
         'source_book_id': null,
         'daily_new_limit': 20,
+        'daily_review_limit': 60,
         'sort_order': 0,
         'state': 'active',
         'created_at': millis,

@@ -28,8 +28,8 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 6);
-    expect(schemaVersion, 6);
+    expect(await db.getVersion(), 7);
+    expect(schemaVersion, 7);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -252,7 +252,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 7');
+    await raw.execute('PRAGMA user_version = 8');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -262,12 +262,12 @@ void main() {
       throwsA(
         isA<DatabaseFailure>()
             .having((e) => e.message, 'message', contains('升级 App'))
-            .having((e) => e.message, 'message', contains('v6')),
+            .having((e) => e.message, 'message', contains('v7')),
       ),
     );
   });
 
-  test('v4 库增量升级到 v6：补官方词书列与错词连续答对字段，旧数据保留', () async {
+  test('v4 库增量升级到 v7：补官方词书列、复习上限与错词连续答对字段，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -298,7 +298,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 6);
+    expect(await db.getVersion(), 7);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -307,6 +307,7 @@ void main() {
     expect(row['name'], '升级前词书');
     expect(row['source_book_id'], isNull);
     expect(row['state'], 'active');
+    expect(row['daily_review_limit'], 60);
     final itemColumns = (await db.rawQuery(
       'PRAGMA table_info(word_item)',
     )).map((r) => r['name']).toSet();

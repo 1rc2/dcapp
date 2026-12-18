@@ -118,6 +118,14 @@ class AppDatabase {
     final source = File(path);
     if (!await source.exists()) return null;
 
+    // WAL 模式下，只有「没有进行中的写事务」时拷文件才是安全的。
+    // 先 checkpoint 把 -wal 合回主库，再整组拷贝，避免拷到半新半旧的库。
+    try {
+      await _database?.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } on Object {
+      // 没有连接或库只读时忽略：下面仍会连 -wal 一起拷。
+    }
+
     final backupDir = Directory(await backupDirectoryPath);
     await backupDir.create(recursive: true);
     final timestamp = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
@@ -200,5 +208,8 @@ class AppDatabase {
     if (await wal.exists()) await wal.copy('$path-wal');
     final shm = File('${backup.path}-shm');
     if (await shm.exists()) await shm.copy('$path-shm');
+
+    // 恢复完立刻自检：备份文件损坏要在此时报出来，而不是等下次打开才崩。
+    await verifyIntegrity();
   }
 }

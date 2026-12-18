@@ -94,4 +94,7 @@ abstract interface class StudyOverviewRepository {
   });
   Future<StudySummary> summary({required DateTime now});
   Future<void> setDailyNewLimit(String bookId, int limit);
+
+  /// 每日复习上限：0 = 只看新词不推复习（很少用），上限越小越不会被积压拖垮。
+  Future<void> setDailyReviewLimit(String bookId, int limit);
 }

@@ -32,6 +32,8 @@ AnswerTiming answerTimingFor({
   required int stemCharacters,
 }) {
   if (type == QuestionType.listening) return AnswerTiming.extended;
+  // 拼写要敲字母，跟听音题一样给 12 秒，避免「打字慢」被误判为没掌握。
+  if (type == QuestionType.spelling) return AnswerTiming.extended;
   if (type == QuestionType.definitionToWord && stemCharacters >= longDefinitionCharacterThreshold) {
     return AnswerTiming.extended;
   }

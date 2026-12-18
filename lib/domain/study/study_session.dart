@@ -81,7 +81,18 @@ class StudySession {
     for (final card in cards) {
       if (seen.add(card.item.id)) result.add(card);
     }
-    return List.unmodifiable(result);
+    return result;
+  }
+
+  /// 学习步骤 / 错词回炉：把一张卡插到「再过 [after] 张之后」。
+  ///
+  /// 产品口径（对应 Anki 的 learning steps）：当天学会的新词不应该等到明天才再见，
+  /// 同一局里隔几张卡再考一次，能让 SM-2 的第一次 1 天间隔更有依据。
+  /// 重排的卡片会重新变为可作答状态，但不新增流水（同一天重复作答不推进间隔）。
+  void requeue(StudyCard card, {int after = 8}) {
+    final insertAt = math.min(_cards.length, _cursor + after);
+    _cards.insert(insertAt, card);
+    _answeredItemIds.remove(card.item.id);
   }
 
   List<StudyCard> get cards => _cards;
@@ -99,6 +110,7 @@ class StudySession {
     required bool correct,
     required Duration elapsed,
     required DateTime reviewedAt,
+    int? qualityOverride,
   }) {
     final card = current;
     if (card == null) {
@@ -107,11 +119,13 @@ class StudySession {
     final answer = StudyAnswer(
       card: card,
       correct: correct,
-      quality: Sm2Scheduler.qualityFromAnswer(
-        correct: correct,
-        elapsed: elapsed,
-        timing: card.timing,
-      ),
+      quality:
+          qualityOverride ??
+          Sm2Scheduler.qualityFromAnswer(
+            correct: correct,
+            elapsed: elapsed,
+            timing: card.timing,
+          ),
       elapsed: elapsed,
       timing: card.timing,
       reviewedAt: reviewedAt,

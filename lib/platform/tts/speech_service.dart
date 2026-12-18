@@ -1,5 +1,25 @@
 import 'package:flutter_tts/flutter_tts.dart';
 
+/// 发音配置：来自设置页（开关 / 语速 / 口音），由调用方在每次开局前注入。
+///
+/// 之所以不在 Service 构造时注入：设置是异步读库的，而 Provider 是同步的，
+/// 让调用方 apply 一次比把整条链路改成异步更省事。
+class SpeechConfig {
+  const SpeechConfig({
+    this.enabled = true,
+    this.rate = 0.45,
+    this.locale = 'en-US',
+  });
+
+  final bool enabled;
+
+  /// flutter_tts 的语速：Android 0.0~1.0 映射到系统 0.5x~2.0x，0.45 接近日常语速。
+  final double rate;
+
+  /// 首选口音，设备没装时自动回退到其它英文语音。
+  final String locale;
+}
+
 class SpeechCapability {
   const SpeechCapability({
     required this.available,
@@ -17,6 +37,8 @@ class SpeechCapability {
 }
 
 abstract interface class SpeechService {
+  /// 注入最新设置；下次 [probe] 会重新探测（设置里换口音后必须重探）。
+  Future<void> apply(SpeechConfig config);
   Future<SpeechCapability> probe();
   Future<void> speak(String word);
   Future<void> stop();
@@ -39,26 +61,48 @@ class FlutterSpeechService implements SpeechService {
   final FlutterTts _tts;
   final String preferredLocale;
 
+  SpeechConfig _config = const SpeechConfig();
   SpeechCapability? _cached;
+
+  @override
+  Future<void> apply(SpeechConfig config) async {
+    _config = config;
+    // 语速/口音变了必须重探，否则沿用上一次缓存的结果。
+    _cached = null;
+  }
 
   @override
   Future<SpeechCapability> probe() async {
     final cached = _cached;
     if (cached != null) return cached;
 
+    if (!_config.enabled) {
+      _cached = const SpeechCapability(
+        available: false,
+        reason: '发音已在设置里关闭',
+      );
+      return _cached!;
+    }
+
     try {
-      final dynamic available = await _tts.isLanguageAvailable(preferredLocale);
-      final ok = available == true || available == 1;
-      if (!ok) {
+      String? matched;
+      for (final locale in _candidates()) {
+        final dynamic available = await _tts.isLanguageAvailable(locale);
+        if (_isAvailable(available)) {
+          matched = locale;
+          break;
+        }
+      }
+      if (matched == null) {
         _cached = SpeechCapability(
           available: false,
-          reason: '系统未安装 $preferredLocale 英文语音包',
+          reason: '系统未安装英文语音包（${_candidates().join(' / ')}）',
         );
         return _cached!;
       }
 
-      await _tts.setLanguage(preferredLocale);
-      await _tts.setSpeechRate(0.45);
+      await _tts.setLanguage(matched);
+      await _tts.setSpeechRate(_config.rate);
       await _tts.setPitch(1.0);
       await _tts.awaitSpeakCompletion(true);
 
@@ -66,7 +110,8 @@ class FlutterSpeechService implements SpeechService {
       final dynamic voices = await _tts.getVoices;
       if (voices is List) {
         for (final voice in voices) {
-          if (voice is Map && '${voice['locale']}'.replaceAll('_', '-') == preferredLocale) {
+          if (voice is Map &&
+              '${voice['locale']}'.replaceAll('_', '-') == matched) {
             voiceName = voice['name']?.toString();
             break;
           }
@@ -75,7 +120,7 @@ class FlutterSpeechService implements SpeechService {
 
       _cached = SpeechCapability(
         available: true,
-        locale: preferredLocale,
+        locale: matched,
         voiceName: voiceName,
       );
       return _cached!;
@@ -85,8 +130,32 @@ class FlutterSpeechService implements SpeechService {
     }
   }
 
+  /// iOS 返回 bool；Android 返回 TextToSpeech 的状态码（-2 不支持 / -1 缺数据 / 0、1、2 可用）。
+  /// 只判断 `== true` 会让 Android 永远探测失败。
+  static bool _isAvailable(Object? value) {
+    if (value is bool) return value;
+    if (value is int) return value >= 0;
+    return false;
+  }
+
+  /// 首选口音 → 另一门英文口音 → 泛英文，保证「只装了 en-GB」的机器也能出声。
+  List<String> _candidates() {
+    final result = <String>[];
+    void add(String locale) {
+      if (locale.isNotEmpty && !result.contains(locale)) result.add(locale);
+    }
+
+    add(_config.locale);
+    add(preferredLocale);
+    add('en-US');
+    add('en-GB');
+    add('en');
+    return result;
+  }
+
   @override
   Future<void> speak(String word) async {
+    if (!_config.enabled) return;
     await _tts.stop();
     await _tts.speak(word);
   }

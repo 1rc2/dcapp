@@ -98,6 +98,37 @@ class FileWordExportService implements WordExportPort {
     return buffer.toString();
   }
 
+  @override
+  Future<ExportOutcome> exportAnkiTsv({String? bookId}) async {
+    final data = await _load(bookId);
+    if (data.isEmpty) throw const FileSystemException('没有可导出的单词');
+    final buffer = StringBuffer()
+      // Anki 的文本导入靠这几行识别分隔符、纯文本字段与列名（列名用同一分隔符连接）。
+      ..writeln('#separator:tab')
+      ..writeln('#html:false')
+      ..writeln('#columns:单词\t释义');
+    for (final book in data) {
+      for (final word in book.words) {
+        final text = word.definitions.isEmpty
+            ? (word.primaryText ?? '')
+            : word.definitions.map((definition) => definition.text).join('；');
+        // 字段内不能出现制表符/换行，否则 Anki 会把一条记录拆成两条。
+        final safe = text.replaceAll(RegExp(r'[\t\r\n]+'), ' ').trim();
+        buffer.writeln('${word.word}\t$safe');
+      }
+    }
+    final fileName = _fileName(
+      bookId == null ? 'Anki卡片' : '${data.first.bookName}_Anki卡片',
+      'txt',
+    );
+    final file = await _write(fileName, buffer.toString());
+    return ExportOutcome(
+      path: file.path,
+      wordCount: data.fold(0, (sum, book) => sum + book.words.length),
+      fileName: fileName,
+    );
+  }
+
   Future<List<_BookExport>> _load(String? bookId) async {
     final db = await _database.database;
     final args = <Object?>[];

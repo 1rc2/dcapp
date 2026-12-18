@@ -16,6 +16,9 @@ import 'package:wordbook/platform/tts/speech_service.dart';
 
 class _NoSpeech implements SpeechService {
   @override
+  Future<void> apply(SpeechConfig config) async {}
+
+  @override
   Future<SpeechCapability> probe() async => SpeechCapability.unavailable;
 
   @override
@@ -68,6 +71,9 @@ class _FakeOverview implements StudyOverviewRepository {
 
   @override
   Future<void> setDailyNewLimit(String bookId, int limit) async {}
+
+  @override
+  Future<void> setDailyReviewLimit(String bookId, int limit) async {}
 }
 
 class _FakeItems implements WordItemRepository {
@@ -138,6 +144,7 @@ class _FakeCommitter implements ReviewCommitter {
     required Duration elapsed,
     required DateTime reviewedAt,
     bool isNew = false,
+    int? qualityOverride,
   }) async {
     calls.add(correct);
     return ReviewCommitOutcome(

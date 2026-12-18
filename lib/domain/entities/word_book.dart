@@ -22,6 +22,7 @@ class WordBook {
     this.description,
     this.sourceBookId,
     this.dailyNewLimit = 20,
+    this.dailyReviewLimit = 60,
     this.sortOrder = 0,
     this.state = BookState.active,
     required this.createdAt,
@@ -38,6 +39,10 @@ class WordBook {
   final String? sourceBookId;
 
   final int dailyNewLimit;
+
+  /// 每日复习上限：到量后当天不再推复习，避免休假回来一次面对几百个词。
+  final int dailyReviewLimit;
+
   final int sortOrder;
   final BookState state;
   final DateTime createdAt;
@@ -59,6 +64,7 @@ class WordBook {
     String? description,
     String? sourceBookId,
     int? dailyNewLimit,
+    int? dailyReviewLimit,
     int? sortOrder,
     BookState? state,
     DateTime? updatedAt,
@@ -70,6 +76,7 @@ class WordBook {
       description: description ?? this.description,
       sourceBookId: sourceBookId ?? this.sourceBookId,
       dailyNewLimit: dailyNewLimit ?? this.dailyNewLimit,
+      dailyReviewLimit: dailyReviewLimit ?? this.dailyReviewLimit,
       sortOrder: sortOrder ?? this.sortOrder,
       state: state ?? this.state,
       createdAt: createdAt,

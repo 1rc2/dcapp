@@ -38,22 +38,26 @@ class ReviewCommitService implements ReviewCommitter {
     required Duration elapsed,
     required DateTime reviewedAt,
     bool isNew = false,
+    int? qualityOverride,
   }) async {
+    final quality =
+        qualityOverride ??
+        Sm2Scheduler.qualityFromAnswer(
+          correct: correct,
+          elapsed: elapsed,
+          timing: card.timing,
+        );
     final answer = StudyAnswer(
       card: card,
       correct: correct,
-      quality: Sm2Scheduler.qualityFromAnswer(
-        correct: correct,
-        elapsed: elapsed,
-        timing: card.timing,
-      ),
+      quality: quality,
       elapsed: elapsed,
       timing: card.timing,
       reviewedAt: reviewedAt,
     );
     final advancedState = _scheduler.review(
       state: card.item.scheduling,
-      quality: answer.quality,
+      quality: quality,
       reviewedAt: reviewedAt,
     );
     final dayKey = studyDayKey(reviewedAt, dayStartHour: dayStartHour);

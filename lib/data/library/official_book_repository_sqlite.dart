@@ -123,8 +123,8 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
   Future<WordBook?> findOwned(String sourceBookId) async {
     final db = await _database.database;
     final rows = await db.rawQuery(
-      '''SELECT id, name, description, source_book_id, daily_new_limit, sort_order, state,
-                created_at, updated_at, deleted_at
+      '''SELECT id, name, description, source_book_id, daily_new_limit, daily_review_limit,
+                sort_order, state, created_at, updated_at, deleted_at
          FROM word_book
          WHERE deleted_at IS NULL AND source_book_id = ?
          ORDER BY created_at ASC LIMIT 1''',
@@ -138,6 +138,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       description: row['description'] as String?,
       sourceBookId: row['source_book_id'] as String?,
       dailyNewLimit: (row['daily_new_limit'] as num?)?.toInt() ?? 20,
+      dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
       state: BookState.fromDb(row['state'] as String?),
       createdAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num?)?.toInt() ?? 0),
@@ -211,6 +212,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
         'description': 'ECDICT · MIT',
         'source_book_id': sourceBookId,
         'daily_new_limit': 20,
+        'daily_review_limit': 60,
         'sort_order': template.sortOrder,
         'state': BookState.active.dbValue,
         'created_at': millis,

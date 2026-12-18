@@ -31,8 +31,8 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     final nowMillis = now.millisecondsSinceEpoch;
 
     final books = await db.rawQuery(
-      '''SELECT id, name, description, source_book_id, daily_new_limit, sort_order, state,
-                created_at, updated_at, deleted_at
+      '''SELECT id, name, description, source_book_id, daily_new_limit, daily_review_limit,
+                sort_order, state, created_at, updated_at, deleted_at
          FROM word_book
          WHERE deleted_at IS NULL${includeRemoved ? '' : " AND state = 'active'"}
          ORDER BY sort_order ASC, updated_at DESC''',
@@ -104,6 +104,10 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
               description: row['description'] as String?,
               sourceBookId: row['source_book_id'] as String?,
               dailyNewLimit: _int(row['daily_new_limit'], fallback: 20),
+              dailyReviewLimit: _int(
+                row['daily_review_limit'],
+                fallback: 60,
+              ),
               sortOrder: _int(row['sort_order']),
               state: BookState.fromDb(row['state'] as String?),
               createdAt: DateTime.fromMillisecondsSinceEpoch(
@@ -237,6 +241,29 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
       'word_book',
       {
         'daily_new_limit': limit,
+        'updated_at': _clock.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [bookId],
+    );
+    if (affected == 0) {
+      throw const ValidationFailure('词书不存在或已删除。');
+    }
+  }
+
+  @override
+  Future<void> setDailyReviewLimit(String bookId, int limit) async {
+    if (limit < 0 || limit > 300) {
+      throw const ValidationFailure(
+        '每日复习上限需要在 0~300 之间。',
+        field: 'dailyReviewLimit',
+      );
+    }
+    final db = await _database.database;
+    final affected = await db.update(
+      'word_book',
+      {
+        'daily_review_limit': limit,
         'updated_at': _clock.now().millisecondsSinceEpoch,
       },
       where: 'id = ? AND deleted_at IS NULL',

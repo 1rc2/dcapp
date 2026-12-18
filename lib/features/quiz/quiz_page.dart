@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -248,17 +249,23 @@ class _QuizPageState extends ConsumerState<QuizPage>
           child: _QuestionContent(controller: controller),
         ),
         const SizedBox(height: 20),
-        for (final option in controller.options)
-          KeyedSubtree(
-            key: ValueKey('option-$option'),
-            child: _OptionTile(
-              text: option,
-              state: _optionState(controller, option),
-              onTap: controller.canAnswer
-                  ? () => controller.answer(option)
-                  : null,
+        if (controller.isSpelling)
+          _SpellingInput(
+            key: ValueKey('spell-${controller.card?.item.id}'),
+            controller: controller,
+          )
+        else
+          for (final option in controller.options)
+            KeyedSubtree(
+              key: ValueKey('option-$option'),
+              child: _OptionTile(
+                text: option,
+                state: _optionState(controller, option),
+                onTap: controller.canAnswer
+                    ? () => controller.answer(option)
+                    : null,
+              ),
             ),
-          ),
         if (controller.actionError != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -270,6 +277,14 @@ class _QuizPageState extends ConsumerState<QuizPage>
         if (showFeedback) ...[
           const SizedBox(height: 12),
           _FeedbackPanel(controller: controller),
+          if (controller.spellingHint != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                controller.spellingHint!,
+                style: TextStyle(fontSize: 12, color: scheme.primary),
+              ),
+            ),
           const SizedBox(height: 8),
           TextButton(onPressed: controller.advance, child: const Text('继续')),
         ],
@@ -313,6 +328,31 @@ class _QuestionContent extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             '听发音，选出正确的单词',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.spelling) {
+      final text = card.item.primaryDefinition?.text ?? '';
+      final word = card.item.word;
+      return Column(
+        children: [
+          Text(
+            text.length > 40 ? '${text.substring(0, 40)}…' : text,
+            textAlign: TextAlign.center,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 19,
+              height: 1.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '看释义拼出单词 · 首字母 '
+            '${word.isEmpty ? '' : word.substring(0, 1)} · ${word.length} 个字母',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
@@ -409,6 +449,66 @@ class _OptionTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SpellingInput extends StatefulWidget {
+  const _SpellingInput({super.key, required this.controller});
+
+  final QuizController controller;
+
+  @override
+  State<_SpellingInput> createState() => _SpellingInputState();
+}
+
+class _SpellingInputState extends State<_SpellingInput> {
+  final TextEditingController _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _text.text.trim();
+    if (value.isEmpty) return;
+    widget.controller.submitSpelling(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canAnswer = widget.controller.canAnswer;
+    return Column(
+      children: [
+        TextField(
+          controller: _text,
+          enabled: canAnswer,
+          autofocus: true,
+          autocorrect: false,
+          // 关掉输入法联想与自动纠错：否则系统替用户改对拼写，判分就失去意义。
+          enableSuggestions: false,
+          smartQuotesType: SmartQuotesType.disabled,
+          smartDashesType: SmartDashesType.disabled,
+          textCapitalization: TextCapitalization.none,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _submit(),
+          decoration: const InputDecoration(
+            labelText: '拼写单词',
+            hintText: '大小写、首尾空格不影响判分',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: canAnswer ? _submit : null,
+            child: const Text('提交'),
+          ),
+        ),
+      ],
     );
   }
 }

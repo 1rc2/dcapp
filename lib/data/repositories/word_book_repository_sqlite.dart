@@ -20,8 +20,8 @@ class SqliteWordBookRepository implements WordBookRepository {
   final Clock _clock;
 
   static const String _columns =
-      'id, name, description, source_book_id, daily_new_limit, sort_order, state, '
-      'created_at, updated_at, deleted_at';
+      'id, name, description, source_book_id, daily_new_limit, daily_review_limit, '
+      'sort_order, state, created_at, updated_at, deleted_at';
 
   @override
   Future<List<WordBook>> listBooks({bool includeDeleted = false}) async {
@@ -78,6 +78,7 @@ class SqliteWordBookRepository implements WordBookRepository {
       'description': book.description,
       'source_book_id': null,
       'daily_new_limit': book.dailyNewLimit,
+      'daily_review_limit': book.dailyReviewLimit,
       'sort_order': 0,
       'state': BookState.active.dbValue,
       'created_at': now.millisecondsSinceEpoch,
@@ -173,6 +174,7 @@ class SqliteWordBookRepository implements WordBookRepository {
       description: row['description'] as String?,
       sourceBookId: row['source_book_id'] as String?,
       dailyNewLimit: (row['daily_new_limit'] as num?)?.toInt() ?? 20,
+      dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
       state: BookState.fromDb(row['state'] as String?),
       createdAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num?)?.toInt() ?? 0),
