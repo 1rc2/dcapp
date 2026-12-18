@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -13,7 +12,9 @@ import '../../core/settings_keys.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/update/update_manifest.dart';
 import '../../domain/update/update_port.dart';
+import '../../platform/update/device_abi.dart';
 import '../../platform/update/package_installer.dart';
+import 'update_downloader.dart';
 
 /// 版本检查与下载。
 ///
@@ -28,24 +29,29 @@ class HttpAppUpdater implements AppUpdater {
     Clock clock = const SystemClock(),
     http.Client Function()? clientFactory,
     PackageInstaller installer = const PackageInstaller(),
+    ResumableDownloader? downloader,
+    DeviceAbi deviceAbi = const DeviceAbi(),
     this.manifestUrl = updateManifestUrl,
     this.currentCode = appVersionCode,
     this.channel = appChannel,
   }) : _settings = settings,
        _clock = clock,
        _clientFactory = clientFactory ?? http.Client.new,
-       _installer = installer;
+       _installer = installer,
+       _downloader = downloader ?? ResumableDownloader(clientFactory: clientFactory),
+       _deviceAbi = deviceAbi;
 
   final SettingsRepository _settings;
   final Clock _clock;
   final http.Client Function() _clientFactory;
   final PackageInstaller _installer;
+  final ResumableDownloader _downloader;
+  final DeviceAbi _deviceAbi;
   final String manifestUrl;
   final int currentCode;
   final String channel;
 
   static const Duration checkTimeout = Duration(seconds: 10);
-  static const Duration idleTimeout = Duration(seconds: 30);
 
   @override
   Future<UpdateCheck> check() async {
@@ -90,64 +96,38 @@ class HttpAppUpdater implements AppUpdater {
   }
 
   @override
-  Future<String> download(
-    UpdateManifest manifest, {
-    void Function(int received, int? total)? onProgress,
+  Future<List<String>> deviceAbis() => _deviceAbi.supportedAbis();
+
+  @override
+  Future<DownloadOutcome> download(
+    UpdatePackage package, {
+    int startSource = 0,
+    void Function(DownloadProgress progress)? onProgress,
+    required bool Function() isPaused,
   }) async {
-    final client = _clientFactory();
-    File? target;
-    try {
-      final temp = await getTemporaryDirectory();
-      final directory = Directory(p.join(temp.path, 'updates'));
-      await directory.create(recursive: true);
-      // 清掉上一次的半成品，避免多个 apk 占空间。
-      await for (final entity in directory.list()) {
-        if (entity is File) {
-          await entity.delete();
-        }
-      }
-      final safeVersion = manifest.versionName.replaceAll(
-        RegExp(r'[^0-9A-Za-z._-]'),
-        '_',
-      );
-      target = File(p.join(directory.path, 'wordbook-$safeVersion.apk'));
+    // 文件名带 sha1 前缀：换版本不会误续传旧文件，同一版本重试还能接着下。
+    final temp = await getTemporaryDirectory();
+    final directory = Directory(p.join(temp.path, 'updates'));
+    await directory.create(recursive: true);
+    final suffix = package.abi ?? 'universal';
+    final target = File(
+      p.join(directory.path, 'wordbook-${package.sha1.substring(0, 8)}-$suffix.apk'),
+    );
 
-      final request = http.Request('GET', Uri.parse(manifest.url));
-      final response = await client.send(request).timeout(checkTimeout);
-      if (response.statusCode != 200) {
-        throw const UpdateFailure('下载失败，检查存储空间后重试。');
+    // 清理其它版本/ABI 的残留，避免缓存越堆越大；当前目标文件保留以便续传。
+    await for (final entity in directory.list()) {
+      if (entity is File && entity.path != target.path) {
+        await entity.delete();
       }
-
-      final sink = target.openWrite();
-      var received = 0;
-      try {
-        await for (final chunk in response.stream.timeout(idleTimeout)) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress?.call(received, response.contentLength);
-        }
-      } finally {
-        await sink.flush();
-        await sink.close();
-      }
-
-      final digest = await sha1.bind(target.openRead()).first;
-      if (digest.toString().toLowerCase() != manifest.sha1.toLowerCase()) {
-        await target.delete();
-        throw const UpdateFailure('安装包校验失败，已删除，请重试。');
-      }
-      return target.path;
-    } on TimeoutException {
-      if (target != null && await target.exists()) await target.delete();
-      throw const UpdateFailure('下载超时，检查网络后重试。', isNetwork: true);
-    } on UpdateFailure {
-      rethrow;
-    } on Object {
-      if (target != null && await target.exists()) await target.delete();
-      throw const UpdateFailure('下载失败，检查存储空间后重试。');
-    } finally {
-      client.close();
     }
+
+    return _downloader.download(
+      package: package,
+      target: target,
+      startSource: startSource,
+      onProgress: onProgress,
+      isPaused: isPaused,
+    );
   }
 
   @override

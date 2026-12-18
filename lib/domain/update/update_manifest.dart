@@ -23,6 +23,8 @@ class UpdateManifest {
     this.channel,
     this.storeUrl,
     this.publishedAt,
+    this.mirrors = const [],
+    this.variants = const [],
   });
 
   static const int supportedSchema = 1;
@@ -40,6 +42,30 @@ class UpdateManifest {
   final String? channel;
   final String? storeUrl;
   final DateTime? publishedAt;
+
+  /// 通用包的备用下载源（ghproxy 等）；顶层 url 仍是通用包主链。
+  final List<String> mirrors;
+
+  /// 按 ABI 拆分的安装包；解析不合法的那一条直接跳过，不影响整份清单。
+  final List<UpdateVariant> variants;
+
+  /// 通用包（老客户端只认这一份）。
+  UpdatePackage get universal => UpdatePackage(
+        url: url,
+        size: size,
+        sha1: sha1,
+        mirrors: mirrors,
+      );
+
+  /// 按设备 ABI 选包：设备首选 ABI 优先，都没有匹配再退回通用包。
+  UpdatePackage packageForAbis(Iterable<String> deviceAbis) {
+    for (final abi in deviceAbis) {
+      for (final variant in variants) {
+        if (variant.abi == abi) return variant.toPackage();
+      }
+    }
+    return universal;
+  }
 
   /// 严格解析：任何必填字段缺失/类型不对都返回 null（视为无更新，不崩溃）。
   static UpdateManifest? tryParse(Object? json) {
@@ -82,6 +108,8 @@ class UpdateManifest {
       publishedAt: json['publishedAt'] is String
           ? DateTime.tryParse(json['publishedAt'] as String)
           : null,
+      mirrors: _parseUrls(json['mirrors']),
+      variants: _parseVariants(json['variants']),
     );
   }
 
@@ -100,6 +128,37 @@ class UpdateManifest {
     return lines.join('\n');
   }
 
+  static List<String> _parseUrls(Object? raw) {
+    if (raw is! List) return const [];
+    return raw.whereType<String>().where(_isHttpUrl).toList(growable: false);
+  }
+
+  static List<UpdateVariant> _parseVariants(Object? raw) {
+    if (raw is! List) return const [];
+    final result = <UpdateVariant>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final abi = item['abi'];
+      final url = item['url'];
+      final size = _int(item['size']);
+      final sha1 = item['sha1'];
+      if (abi is! String || abi.trim().isEmpty) continue;
+      if (url is! String || !_isHttpUrl(url)) continue;
+      if (size == null || size <= 0) continue;
+      if (sha1 is! String || !RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(sha1)) continue;
+      result.add(
+        UpdateVariant(
+          abi: abi.trim(),
+          url: url,
+          size: size,
+          sha1: sha1.toLowerCase(),
+          mirrors: _parseUrls(item['mirrors']),
+        ),
+      );
+    }
+    return List.unmodifiable(result);
+  }
+
   static int? _int(Object? value) {
     if (value is num) return value.toInt();
     if (value is String) return int.tryParse(value);
@@ -112,6 +171,56 @@ class UpdateManifest {
         (uri.scheme == 'https' || uri.scheme == 'http') &&
         uri.host.isNotEmpty;
   }
+}
+
+/// 一份可下载的安装包（通用包或某个 ABI 变体）。
+class UpdatePackage {
+  const UpdatePackage({
+    required this.url,
+    required this.size,
+    required this.sha1,
+    this.abi,
+    this.mirrors = const [],
+  });
+
+  final String? abi;
+  final String url;
+  final int size;
+  final String sha1;
+  final List<String> mirrors;
+
+  bool get isUniversal => abi == null;
+
+  /// 候选下载源：直链优先，然后镜像；顺序即换源顺序。
+  List<String> get sources => [url, ...mirrors];
+
+  String get label => abi == null ? '通用包' : abi!;
+
+  String get sizeLabel => '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
+class UpdateVariant {
+  const UpdateVariant({
+    required this.abi,
+    required this.url,
+    required this.size,
+    required this.sha1,
+    this.mirrors = const [],
+  });
+
+  final String abi;
+  final String url;
+  final int size;
+  final String sha1;
+  final List<String> mirrors;
+
+  UpdatePackage toPackage() => UpdatePackage(
+        abi: abi,
+        url: url,
+        size: size,
+        sha1: sha1,
+        mirrors: mirrors,
+      );
 }
 
 class UpdateCheck {

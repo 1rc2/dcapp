@@ -124,49 +124,34 @@ void main() {
     );
   });
 
-  test('下载校验 sha1：通过则保留文件，不通过则删除', () async {
+  test('下载校验 sha1：通过则保留文件，不通过则删包报错', () async {
     final bytes = utf8.encode('fake apk content');
     final goodHash = sha1.convert(bytes).toString();
-    final goodUpdater = updaterWith(
-      (_) async => http.Response.bytes(
-        bytes,
-        200,
-        headers: const {'content-type': 'application/octet-stream'},
-      ),
+    final goodUpdater = updaterWith((_) async => http.Response.bytes(bytes, 200));
+    final goodPackage = UpdatePackage(
+      url: 'https://example.com/app.apk',
+      size: bytes.length,
+      sha1: goodHash,
     );
+    final outcome = await goodUpdater.download(goodPackage, isPaused: () => false);
+    expect(outcome.paused, isFalse);
+    expect(await File(outcome.path!).exists(), isTrue);
+    expect(p.basename(outcome.path!), endsWith('.apk'));
 
-    final goodManifest = UpdateManifest.tryParse({
-      ...manifestJson,
-      'sha1': goodHash,
-    })!;
-    final path = await goodUpdater.download(goodManifest);
-    expect(await File(path).exists(), isTrue);
-    expect(p.basename(path), endsWith('.apk'));
-
-    final badUpdater = updaterWith(
-      (_) async => http.Response.bytes(
-        bytes,
-        200,
-        headers: const {'content-type': 'application/octet-stream'},
-      ),
+    final badUpdater = updaterWith((_) async => http.Response.bytes(bytes, 200));
+    final badPackage = UpdatePackage(
+      url: 'https://example.com/app.apk',
+      size: bytes.length,
+      sha1: 'a' * 40,
     );
-    final badManifest = UpdateManifest.tryParse({
-      ...manifestJson,
-      'sha1': 'a' * 40,
-    })!;
     await expectLater(
-      badUpdater.download(badManifest),
-      throwsA(
-        isA<UpdateFailure>().having(
-          (e) => e.message,
-          'message',
-          contains('校验失败'),
-        ),
-      ),
+      badUpdater.download(badPackage, isPaused: () => false),
+      throwsA(isA<DownloadFailure>().having((e) => e.message, 'message', contains('校验失败'))),
     );
-    final leftovers = Directory(
-      p.join(tempDir.path, 'updates'),
-    ).listSync().whereType<File>().toList();
+    final leftovers = Directory(p.join(tempDir.path, 'updates'))
+        .listSync()
+        .whereType<File>()
+        .toList();
     expect(leftovers, isEmpty);
   });
 

@@ -182,4 +182,66 @@ void main() {
       isTrue,
     );
   });
+
+  test('variants：按设备首选 ABI 选包，无匹配回退通用包', () {
+    final sha = List.filled(40, 'b').join();
+    final manifest = UpdateManifest.tryParse({
+      ...validJson(),
+      'mirrors': ['https://ghproxy.net/https://example.com/app.apk'],
+      'variants': [
+        {
+          'abi': 'arm64-v8a',
+          'url': 'https://example.com/app-arm64.apk',
+          'size': 24000000,
+          'sha1': sha,
+          'mirrors': ['https://ghproxy.net/https://example.com/app-arm64.apk'],
+        },
+        {
+          'abi': 'armeabi-v7a',
+          'url': 'https://example.com/app-v7a.apk',
+          'size': 23000000,
+          'sha1': sha,
+        },
+        {
+          'abi': 'x86_64',
+          'url': 'https://example.com/app-x86_64.apk',
+          'size': 25000000,
+          'sha1': sha,
+        },
+      ],
+    })!;
+
+    expect(manifest.variants, hasLength(3));
+    final arm64 = manifest.packageForAbis(['arm64-v8a', 'armeabi-v7a']);
+    expect(arm64.abi, 'arm64-v8a');
+    expect(arm64.sources, hasLength(2));
+    expect(arm64.label, 'arm64-v8a');
+
+    final v7a = manifest.packageForAbis(['armeabi-v7a']);
+    expect(v7a.abi, 'armeabi-v7a');
+    expect(v7a.sources, hasLength(1));
+
+    final universal = manifest.packageForAbis(['mips64']);
+    expect(universal.isUniversal, isTrue);
+    expect(universal.sha1, manifest.sha1);
+    expect(universal.sources, hasLength(2));
+    expect(universal.sizeLabel, '59.9 MB');
+  });
+
+  test('变体字段非法只跳过该条，不影响通用包', () {
+    final manifest = UpdateManifest.tryParse({
+      ...validJson(),
+      'variants': [
+        {'abi': 'arm64-v8a', 'url': 'ftp://bad', 'size': 1, 'sha1': 'x'},
+        {
+          'abi': 'arm64-v8a',
+          'url': 'https://example.com/ok.apk',
+          'size': 100,
+          'sha1': List.filled(40, 'c').join(),
+        },
+      ],
+    })!;
+    expect(manifest.variants, hasLength(1));
+    expect(manifest.packageForAbis(['arm64-v8a']).size, 100);
+  });
 }

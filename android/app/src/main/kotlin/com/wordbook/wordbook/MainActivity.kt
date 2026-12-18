@@ -54,6 +54,7 @@ class MainActivity : FlutterActivity() {
                     ReminderScheduler.showTest(this)
                     result.success(null)
                 }
+                "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
                 "installApk" -> result.success(installApk(call.argument<String>("path")))
                 "openUrl" -> result.success(openUrl(call.argument<String>("url")))
                 else -> result.notImplemented()

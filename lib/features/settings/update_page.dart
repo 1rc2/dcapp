@@ -19,12 +19,13 @@ class UpdatePage extends ConsumerStatefulWidget {
 class _UpdatePageState extends ConsumerState<UpdatePage> {
   bool _checking = true;
   bool _downloading = false;
+  bool _pauseRequested = false;
   UpdateCheck? _check;
+  UpdatePackage? _package;
   String? _checkError;
-  String? _downloadError;
-  double? _progress;
-  int _received = 0;
-  int? _total;
+  DownloadFailure? _downloadFailure;
+  DownloadProgress? _progress;
+  int _lastSourceIndex = 0;
 
   @override
   void initState() {
@@ -36,14 +37,23 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     setState(() {
       _checking = true;
       _checkError = null;
-      _downloadError = null;
+      _downloadFailure = null;
     });
     try {
       final check = await ref.read(appUpdaterProvider).check();
+      var package = check.manifest?.universal;
+      if (check.manifest != null) {
+        final abis = await ref.read(deviceAbisProvider.future);
+        package = check.manifest!.packageForAbis(abis);
+      }
       if (!mounted) return;
       setState(() {
         _check = check;
+        _package = package;
         _checking = false;
+        _progress = null;
+        _downloadFailure = null;
+        _lastSourceIndex = 0;
       });
     } on UpdateFailure catch (error) {
       if (!mounted) return;
@@ -60,46 +70,89 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     }
   }
 
-  Future<void> _downloadAndInstall() async {
-    final manifest = _check?.manifest;
-    if (manifest == null || _downloading) return;
+  Future<void> _downloadAndInstall({int? startSource}) async {
+    final package = _package;
+    if (package == null || _downloading) return;
+    if (startSource != null) _lastSourceIndex = startSource;
     setState(() {
       _downloading = true;
-      _downloadError = null;
-      _progress = null;
-      _received = 0;
-      _total = null;
+      _pauseRequested = false;
+      _downloadFailure = null;
     });
     try {
-      final path = await ref
-          .read(appUpdaterProvider)
-          .download(
-            manifest,
-            onProgress: (received, total) {
+      final outcome = await ref.read(appUpdaterProvider).download(
+            package,
+            startSource: _lastSourceIndex,
+            onProgress: (progress) {
               if (!mounted) return;
-              setState(() {
-                _received = received;
-                _total = total;
-                _progress = total == null || total <= 0
-                    ? null
-                    : received / total;
-              });
+              setState(() => _progress = progress);
             },
+            isPaused: () => _pauseRequested,
           );
       if (!mounted) return;
+      if (outcome.paused) {
+        setState(() {
+          _downloading = false;
+          _pauseRequested = false;
+        });
+        showToast(context, '已暂停，进度保留；点继续下载可以接着下。');
+        return;
+      }
       setState(() => _downloading = false);
-      final installed = await ref.read(appUpdaterProvider).install(path);
+      final installed = await ref.read(appUpdaterProvider).install(outcome.path!);
       if (!mounted) return;
       if (!installed) {
         await _offerBrowser('安装器没有打开，通常是还没允许「安装未知应用」。可以改用浏览器下载安装包。');
       }
-    } on UpdateFailure catch (error) {
+    } on DownloadFailure catch (error) {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _downloadError = error.message;
+        _pauseRequested = false;
+        _downloadFailure = error;
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _pauseRequested = false;
+        _downloadFailure = const DownloadFailure('下载中断，进度已保留，可以重试。');
       });
     }
+  }
+
+  void _switchSource() {
+    final count = _package?.sources.length ?? 1;
+    if (count <= 1) {
+      _downloadAndInstall(startSource: 0);
+      return;
+    }
+    _downloadAndInstall(startSource: (_lastSourceIndex + 1) % count);
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '$bytes B';
+  }
+
+  static String _formatSpeed(double bytesPerSecond) {
+    if (bytesPerSecond <= 0) return '—';
+    return '${_formatBytes(bytesPerSecond.round())}/s';
+  }
+
+  static String _formatRemaining(Duration? remaining) {
+    if (remaining == null) return '正在估算…';
+    if (remaining.inSeconds < 60) return '剩余约 ${remaining.inSeconds} 秒';
+    return '剩余约 ${(remaining.inSeconds / 60).ceil()} 分钟';
+  }
+
+  String _progressLine(DownloadProgress progress) {
+    final source = progress.sourceCount <= 1
+        ? '直连'
+        : '来源 ${progress.sourceIndex + 1}/${progress.sourceCount}';
+    return '${_formatBytes(progress.received)} / ${_formatBytes(progress.total)}'
+        ' · ${_formatSpeed(progress.speed)} · ${_formatRemaining(progress.remaining)} · $source';
   }
 
   Future<void> _offerBrowser(String message) async {
@@ -123,13 +176,6 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     if (go == true) {
       await ref.read(appUpdaterProvider).openDownloadPage();
     }
-  }
-
-  String get _progressLabel {
-    final total = _total;
-    final received = (_received / (1024 * 1024)).toStringAsFixed(1);
-    if (total == null || total <= 0) return '已下载 $received MB';
-    return '已下载 $received / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   @override
@@ -253,7 +299,8 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${manifest.sizeLabel} · build ${manifest.versionCode}'
+                      '${_package?.label ?? '通用包'} · ${_package?.sizeLabel ?? manifest.sizeLabel}'
+                      ' · build ${manifest.versionCode}'
                       '${manifest.minOs == null ? '' : ' · ${manifest.minOs}'}',
                       style: TextStyle(
                         fontSize: 12,
@@ -271,39 +318,58 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                 ),
               ),
             ),
-            if (_downloadError != null) ...[
+            if (_downloadFailure != null) ...[
               const SizedBox(height: 8),
               NoticeBar(
-                message: _downloadError!,
+                message: _downloadFailure!.message,
                 severity: NoticeSeverity.error,
               ),
             ],
             const SizedBox(height: 16),
             if (_downloading) ...[
-              LinearProgressIndicator(value: _progress),
+              LinearProgressIndicator(value: _progress?.fraction),
               const SizedBox(height: 6),
               Text(
-                _progressLabel,
+                _progress == null ? '正在连接下载源…' : _progressLine(_progress!),
                 style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
-            ] else
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _pauseRequested ? null : () => setState(() => _pauseRequested = true),
+                icon: const Icon(Icons.pause),
+                label: Text(_pauseRequested ? '正在暂停…' : '暂停'),
+              ),
+            ] else ...[
+              if (_progress != null && _progress!.received > 0) ...[
+                LinearProgressIndicator(value: _progress!.fraction),
+                const SizedBox(height: 6),
+                Text(
+                  '已保留进度：${_progressLine(_progress!)}',
+                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 8),
+              ],
               FilledButton.icon(
-                onPressed: _downloadAndInstall,
-                icon: const Icon(Icons.download),
-                label: Text(check?.isForced == true ? '立即更新' : '下载并安装'),
+                onPressed: () => _downloadAndInstall(),
+                icon: Icon(_progress == null ? Icons.download : Icons.play_arrow),
+                label: Text(
+                  _progress == null
+                      ? (check?.isForced == true ? '立即更新' : '下载并安装')
+                      : '继续下载',
+                ),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
                 ),
               ),
-            const SizedBox(height: 8),
-            OutlinedButton(
-              onPressed: _downloading
-                  ? null
-                  : () async {
-                      await ref.read(appUpdaterProvider).openDownloadPage();
-                    },
-              child: const Text('改用浏览器下载'),
-            ),
+              if (_downloadFailure != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _switchSource,
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('换一个源继续'),
+                ),
+              ],
+            ],
             const SizedBox(height: 8),
             Text(
               '下载完成后会校验 sha1；校验不通过会删除文件并要求重试。'

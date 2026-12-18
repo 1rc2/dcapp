@@ -15,6 +15,11 @@ final appUpdaterProvider = Provider<AppUpdater>((ref) {
   );
 });
 
+/// 设备支持的 ABI：更新页按它选 arm64 / v7a / x86_64 分包。
+final deviceAbisProvider = FutureProvider.autoDispose<List<String>>((ref) {
+  return ref.watch(appUpdaterProvider).deviceAbis();
+});
+
 final reminderServiceProvider = Provider<ReminderController>((ref) {
   return ReminderService(settings: ref.watch(settingsRepositoryProvider));
 });
