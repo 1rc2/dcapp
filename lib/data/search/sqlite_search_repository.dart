@@ -314,6 +314,7 @@ class SqliteSearchRepository implements SearchRepository {
         'word_book_id': bookId,
         'word': hit.word,
         'word_key': hit.wordKey,
+        'position': 0,
         'phonetic': hit.phonetic,
         'extend': null,
         'note': null,

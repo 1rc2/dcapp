@@ -202,4 +202,13 @@ void main() {
     final cards = await repository.list();
     expect(cards.first.status, OfficialBookStatus.notAdded);
   });
+
+  test('官方词书：position 按内置词频顺序，出词顺序与词库一致', () async {
+    final entries = await dictionaryRepository.officialBookEntries('official_cet4');
+    final added = await repository.addToPlan('official_cet4');
+    final itemRepository = SqliteWordItemRepository(testDb.database, clock: clock, ids: ids);
+    final queue = await itemRepository.newQueue(added.userBookId, limit: 10);
+    expect(queue.map((item) => item.word).toList(), entries.map((e) => e.word).toList());
+    expect(queue.map((item) => item.position).toList(), [0, 1, 2, 3]);
+  });
 }

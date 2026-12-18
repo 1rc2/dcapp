@@ -111,7 +111,7 @@ class SqliteWordItemRepository implements WordItemRepository {
     final rows = await db.rawQuery(
       '''SELECT ${WordRowMapper.itemColumns} FROM word_item
          WHERE word_book_id = ? AND deleted_at IS NULL AND status = 'new'
-         ORDER BY created_at ASC, word_key ASC
+         ORDER BY position ASC, created_at ASC, word_key ASC
          LIMIT ?''',
       [bookId, limit],
     );

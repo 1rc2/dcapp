@@ -78,6 +78,13 @@ class ImportCommitService {
           'created_at': now.millisecondsSinceEpoch,
         });
 
+        // 追加导入接在已有最大值之后；完整导入写 0..n-1。
+        final maxRows = await txn.rawQuery(
+          'SELECT COALESCE(MAX(position), -1) AS m FROM word_item WHERE word_book_id = ?',
+          [wordBookId],
+        );
+        var nextPosition = ((maxRows.first['m'] as num?)?.toInt() ?? -1) + 1;
+
         final batch = txn.batch();
         for (final row in rows) {
           final source = row.definitionSource;
@@ -90,6 +97,7 @@ class ImportCommitService {
             'word_book_id': wordBookId,
             'word': row.word,
             'word_key': row.wordKey,
+            'position': nextPosition++,
             'phonetic': null,
             'extend': null,
             'note': null,

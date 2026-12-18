@@ -101,6 +101,7 @@ class WordItem {
     required this.wordBookId,
     required this.word,
     required this.wordKey,
+    this.position = 0,
     this.phonetic,
     this.extend,
     this.note,
@@ -122,6 +123,9 @@ class WordItem {
   final String wordBookId;
   final String word;
   final String wordKey;
+
+  /// 导入顺序：同一本词书内新词按它升序出词（0 起，追加导入接在最大值之后）。
+  final int position;
   final String? phonetic;
 
   /// AI 补充的例句/词根/辨析，独立字段，绝不与主释义混写。
@@ -201,6 +205,7 @@ class WordItem {
       wordBookId: wordBookId,
       word: word,
       wordKey: wordKey,
+      position: position,
       phonetic: phonetic ?? this.phonetic,
       extend: extend ?? this.extend,
       note: note ?? this.note,

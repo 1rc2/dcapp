@@ -28,8 +28,8 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 7);
-    expect(schemaVersion, 7);
+    expect(await db.getVersion(), 8);
+    expect(schemaVersion, 8);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -102,7 +102,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 7);
+    expect(await reopened.getVersion(), 8);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -120,7 +120,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 7);
+    expect(await db.getVersion(), 8);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -163,7 +163,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 7);
+    expect(await restored.getVersion(), 8);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -256,7 +256,7 @@ void main() {
   test('更高版本库：提示升级 App，不做降级处理', () async {
     final path = dbPath('newer.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    await raw.execute('PRAGMA user_version = 8');
+    await raw.execute('PRAGMA user_version = 9');
     await raw.execute('CREATE TABLE marker (id INTEGER NOT NULL)');
     await raw.close();
 
@@ -266,12 +266,12 @@ void main() {
       throwsA(
         isA<DatabaseFailure>()
             .having((e) => e.message, 'message', contains('升级 App'))
-            .having((e) => e.message, 'message', contains('v7')),
+            .having((e) => e.message, 'message', contains('v8')),
       ),
     );
   });
 
-  test('v4 库增量升级到 v7：补官方词书列、复习上限与错词连续答对字段，旧数据保留', () async {
+  test('v4 库增量升级到 v8：补官方词书列、复习上限、错词字段与导入顺序，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -290,6 +290,16 @@ void main() {
       'word_book_id TEXT, deleted_at INTEGER)',
     );
     await raw.execute('CREATE TABLE word_definition (word_item_id TEXT)');
+    await raw.insert('word_item', {
+      'id': 'old_w1',
+      'word_key': 'zebra',
+      'word_book_id': 'old_book',
+    });
+    await raw.insert('word_item', {
+      'id': 'old_w2',
+      'word_key': 'apple',
+      'word_book_id': 'old_book',
+    });
     await raw.insert('word_book', {
       'id': 'old_book',
       'name': '升级前词书',
@@ -302,7 +312,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 7);
+    expect(await db.getVersion(), 8);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',

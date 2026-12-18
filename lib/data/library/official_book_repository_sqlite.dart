@@ -221,6 +221,8 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       });
 
       final batch = txn.batch();
+      // 官方词书按内置词库给的词频顺序落 position，出词顺序与以前一致。
+      var itemPosition = 0;
       for (final entry in entries) {
         final itemId = _ids.next();
         batch.insert('word_item', {
@@ -228,6 +230,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
           'word_book_id': bookId,
           'word': entry.word,
           'word_key': entry.wordKey,
+          'position': itemPosition++,
           'phonetic': entry.phonetic,
           'extend': null,
           'note': null,
