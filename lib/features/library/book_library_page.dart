@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../core/failure.dart';
+import '../../core/settings_keys.dart';
 import '../../domain/library/official_library.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../common/status_views.dart';
@@ -109,9 +110,7 @@ class _OfficialSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final allAdded = cards.every(
-      (card) => card.status == OfficialBookStatus.active,
-    );
+    final allAdded = cards.every((card) => card.hasAnyActive);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -212,7 +211,11 @@ class _OfficialCard extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      _StatusChip(status: card.status),
+                      _StatusChip(
+                        status: card.status == OfficialBookStatus.notAdded
+                            ? card.coreStatus
+                            : card.status,
+                      ),
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -226,7 +229,15 @@ class _OfficialCard extends ConsumerWidget {
                   if (card.status == OfficialBookStatus.active) ...[
                     const SizedBox(height: 4),
                     Text(
-                      '已学 ${card.learned}/${card.wordCount} · 待复习 ${card.dueCount}',
+                      '完整版 已学 ${card.learned}/${card.wordCount} · 待复习 ${card.dueCount}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                  if (card.coreStatus == OfficialBookStatus.active) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '核心版 已学 ${card.coreLearned}/${card.coreWordCount} · '
+                      '待复习 ${card.coreDueCount}',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ],
@@ -299,49 +310,60 @@ class _Actions extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    switch (card.status) {
-      case OfficialBookStatus.notAdded:
-        return FilledButton.tonal(
-          onPressed: () => _add(context, ref),
-          child: const Text('加入计划'),
-        );
-      case OfficialBookStatus.active:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextButton(
-              onPressed: () => _remove(context, ref),
-              child: const Text('移出计划'),
-            ),
-            const SizedBox(width: 4),
-            FilledButton.tonal(
-              onPressed: () => context.push('/books/${card.userBookId}'),
-              child: const Text('继续学习'),
-            ),
-          ],
-        );
-      case OfficialBookStatus.removed:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextButton(
-              onPressed: () => context.push('/books/${card.userBookId}'),
-              child: const Text('查看'),
-            ),
-            const SizedBox(width: 4),
-            FilledButton.tonal(
-              onPressed: () => _add(context, ref),
-              child: const Text('重新加入'),
-            ),
-          ],
-        );
+    if (!card.coreAvailable) {
+      return _EditionRow(
+        label: '${card.wordCount} 词',
+        status: card.status,
+        onAdd: () => _add(context, ref, BookEdition.full),
+        onOpen: card.userBookId == null
+            ? null
+            : () => context.push('/books/${card.userBookId}'),
+        onRemove: card.userBookId == null
+            ? null
+            : () => _remove(context, ref, card.userBookId!, card.title),
+      );
     }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _EditionRow(
+          label: '完整版 ${card.wordCount} 词',
+          status: card.status,
+          onAdd: () => _add(context, ref, BookEdition.full),
+          onOpen: card.userBookId == null
+              ? null
+              : () => context.push('/books/${card.userBookId}'),
+          onRemove: card.userBookId == null
+              ? null
+              : () => _remove(context, ref, card.userBookId!, card.title),
+        ),
+        const SizedBox(height: 4),
+        _EditionRow(
+          label: '核心版 ${card.coreWordCount} 词',
+          status: card.coreStatus,
+          onAdd: () => _add(context, ref, BookEdition.core),
+          onOpen: card.coreUserBookId == null
+              ? null
+              : () => context.push('/books/${card.coreUserBookId}'),
+          onRemove: card.coreUserBookId == null
+              ? null
+              : () => _remove(context, ref, card.coreUserBookId!, card.coreTitle),
+        ),
+      ],
+    );
   }
 
-  Future<void> _add(BuildContext context, WidgetRef ref) async {
+  Future<void> _add(
+    BuildContext context,
+    WidgetRef ref,
+    BookEdition edition,
+  ) async {
     try {
       final repository = await ref.read(officialBookRepositoryProvider.future);
-      final result = await repository.addToPlan(card.id);
+      final result = await repository.addToPlan(card.id, edition: edition);
+      await ref
+          .read(settingsRepositoryProvider)
+          .write(SettingKeys.lastOfficialEdition, edition.dbValue);
       _refresh(ref);
       if (context.mounted) showToast(context, result.toastMessage);
     } on Object catch (error) {
@@ -351,12 +373,18 @@ class _Actions extends ConsumerWidget {
     }
   }
 
-  Future<void> _remove(BuildContext context, WidgetRef ref) async {
+  Future<void> _remove(
+    BuildContext context,
+    WidgetRef ref,
+    String userBookId,
+    String title,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('移出《${card.title}》？'),
-        content: Text('移出后今日任务里不再出现《${card.title}》，学习进度会保留，重新添加可继续。'),
+        title: Text('移出《$title》？'),
+        content: Text('移出后今日任务里不再出现《$title》，学习进度会保留，重新添加可继续。'
+            '另一版本（完整版/核心版）的进度互不影响。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -373,9 +401,9 @@ class _Actions extends ConsumerWidget {
     try {
       await ref
           .read(wordBookRepositoryProvider)
-          .setPlanState(card.userBookId!, inPlan: false);
+          .setPlanState(userBookId, inPlan: false);
       _refresh(ref);
-      if (context.mounted) showToast(context, '已移出《${card.title}》，进度已保留');
+      if (context.mounted) showToast(context, '已移出《$title》，进度已保留');
     } on Object catch (error) {
       if (context.mounted) {
         showToast(context, error is AppFailure ? error.message : '移出失败：$error');
@@ -387,6 +415,81 @@ class _Actions extends ConsumerWidget {
     ref.invalidate(officialBookCardsProvider);
     ref.invalidate(booksOverviewProvider);
     ref.invalidate(studySummaryProvider);
+  }
+}
+
+/// 单个版本（完整/核心）的状态与操作。
+class _EditionRow extends StatelessWidget {
+  const _EditionRow({
+    required this.label,
+    required this.status,
+    required this.onAdd,
+    this.onOpen,
+    this.onRemove,
+  });
+
+  final String label;
+  final OfficialBookStatus status;
+  final VoidCallback onAdd;
+  final VoidCallback? onOpen;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            switch (status) {
+              OfficialBookStatus.notAdded => '未添加',
+              OfficialBookStatus.active => '已加入',
+              OfficialBookStatus.removed => '已移出',
+            },
+            style: TextStyle(
+              fontSize: 11,
+              color: status == OfficialBookStatus.active
+                  ? scheme.primary
+                  : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const Spacer(),
+        switch (status) {
+          OfficialBookStatus.notAdded => FilledButton.tonal(
+              onPressed: onAdd,
+              child: const Text('加入计划'),
+            ),
+          OfficialBookStatus.active => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: onRemove, child: const Text('移出')),
+                const SizedBox(width: 2),
+                FilledButton.tonal(
+                  onPressed: onOpen,
+                  child: const Text('继续学习'),
+                ),
+              ],
+            ),
+          OfficialBookStatus.removed => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: onOpen, child: const Text('查看')),
+                const SizedBox(width: 2),
+                FilledButton.tonal(
+                  onPressed: onAdd,
+                  child: const Text('重新加入'),
+                ),
+              ],
+            ),
+        },
+      ],
+    );
   }
 }
 

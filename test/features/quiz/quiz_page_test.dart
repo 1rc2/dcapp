@@ -20,6 +20,30 @@ import 'package:wordbook/features/quiz/quiz_page.dart';
 import 'package:wordbook/features/quiz/quiz_summary_page.dart';
 import 'package:wordbook/platform/tts/speech_service.dart';
 
+class _RecordingSpeech implements SpeechService {
+  final List<String> calls = [];
+  bool fail = false;
+
+  @override
+  Future<void> apply(SpeechConfig config) async {}
+
+  @override
+  Future<SpeechCapability> probe() async =>
+      const SpeechCapability(available: true, locale: 'en-US');
+
+  @override
+  Future<void> speak(String word) async {
+    calls.add(word);
+    if (fail) throw StateError('tts 播放失败（测试注入）');
+  }
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
 class _NoSpeech implements SpeechService {
   @override
   Future<void> apply(SpeechConfig config) async {}
@@ -38,16 +62,17 @@ class _NoSpeech implements SpeechService {
 }
 
 class _FakeOverview implements StudyOverviewRepository {
-  _FakeOverview(this.book, this.total, {this.dueToday = 0});
+  _FakeOverview(this.book, this.total, {this.dueToday = 0, this.learnedTodayNew = 0});
 
   final WordBook book;
   final int total;
   final int dueToday;
+  final int learnedTodayNew;
 
   BookOverview get overview => BookOverview(
         book: book,
         stats: BookStats(total: total, learned: 0, dueToday: dueToday, mastered: 0),
-        learnedTodayNew: 0,
+        learnedTodayNew: learnedTodayNew,
         reviewedToday: 0,
         wrongCount: 0,
         userDefinitionWords: total,
@@ -98,6 +123,33 @@ class _FakeItems implements WordItemRepository {
 
   @override
   Future<List<WordItem>> wrongWords(String bookId, {int limit = 100}) async => const [];
+
+  @override
+  Future<void> setCut(String wordItemId, {required bool cut}) async {}
+
+  @override
+  Future<List<WordItem>> cutWords(
+    String bookId, {
+    int limit = 200,
+    int offset = 0,
+  }) async =>
+      const [];
+
+  @override
+  Future<int> cutCount(String bookId) async => 0;
+
+  @override
+  Future<void> dismissWrongWord(String wordItemId) async {}
+
+  @override
+  Future<List<WordItem>> sampleForTest(
+    String bookId, {
+    required int limit,
+  }) async =>
+      items.take(limit).toList();
+
+  @override
+  Future<void> markWrongForRetry(String wordItemId) async {}
 
   @override
   Future<List<WordItem>> pageByBook(
@@ -233,10 +285,10 @@ class _FakeCommitter implements ReviewCommitter {
   }
 }
 
-WordBook testBook() => WordBook(
+WordBook testBook({int dailyNewLimit = 20}) => WordBook(
       id: 'book_1',
       name: '测试词书',
-      dailyNewLimit: 20,
+      dailyNewLimit: dailyNewLimit,
       createdAt: DateTime(2026, 1, 1),
       updatedAt: DateTime(2026, 1, 1),
     );
@@ -295,6 +347,9 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
   List<WordItem> dueItems = const [],
   LearningPreferences preferences = LearningPreferences.defaults,
   ReviewCommitter? committer,
+  SpeechService? speech,
+  WordBook? book,
+  int learnedTodayNew = 0,
 }) async {
   final fakeCommitter = committer as _FakeCommitter? ?? _FakeCommitter();
   final clock = FixedClock(DateTime(2026, 12, 16, 10));
@@ -308,15 +363,16 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
       overrides: [
         studyOverviewRepositoryProvider.overrideWithValue(
           _FakeOverview(
-            testBook(),
+            book ?? testBook(),
             items.length + dueItems.length,
             dueToday: dueItems.length,
+            learnedTodayNew: learnedTodayNew,
           ),
         ),
         wordItemRepositoryProvider
             .overrideWithValue(_FakeItems(items, dueItems: dueItems)),
         reviewCommitServiceProvider.overrideWithValue(fakeCommitter),
-        speechServiceProvider.overrideWithValue(_NoSpeech()),
+        speechServiceProvider.overrideWithValue(speech ?? _NoSpeech()),
         clockProvider.overrideWithValue(clock),
         learningPreferencesRepositoryProvider
             .overrideWithValue(_FakePreferences(preferences)),
@@ -618,5 +674,93 @@ void main() {
     // 补写成功后继续：正常进入小结，数字仍是 1 个词。
     await continueNext(tester, clock);
     expect(find.textContaining('1 个词'), findsOneWidget);
+  });
+
+  testWidgets('题面喇叭：可重播，不换题、不提交、不改计时', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final speech = _RecordingSpeech();
+    final (committer, _) = await pumpQuiz(
+      tester,
+      items: items,
+      speech: speech,
+      preferences: LearningPreferences.defaults.copyWith(autoPron: AutoPron.off),
+    );
+
+    // 进入题目仍按偏好自动播一次（这里偏好为关，所以先手动点）
+    final speaker = find.byIcon(Icons.volume_up_outlined);
+    expect(speaker, findsOneWidget);
+    final before = speech.calls.length;
+    await tester.tap(speaker);
+    await tester.pump();
+    expect(speech.calls.length, before + 1);
+    expect(speech.calls.last, 'abandon');
+
+    // 重播不换题、不提交结算
+    expect(find.text('释义 abandon'), findsOneWidget);
+    expect(committer.attempts, 0);
+  });
+
+  testWidgets('重播失败：不弹错误，按语音不可用降级并收起喇叭', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final speech = _RecordingSpeech();
+    await pumpQuiz(
+      tester,
+      items: items,
+      speech: speech,
+      preferences: LearningPreferences.defaults.copyWith(autoPron: AutoPron.off),
+    );
+
+    speech.fail = true;
+    await tester.tap(find.byIcon(Icons.volume_up_outlined));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('语音播放失败'), findsOneWidget);
+    expect(find.byIcon(Icons.volume_up_outlined), findsNothing);
+    // 题面仍在，答题不受影响
+    expect(find.text('释义 abandon'), findsOneWidget);
+  });
+
+  testWidgets('反馈态仍能重播当前词', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final speech = _RecordingSpeech();
+    final expected = buildExpected(
+      items,
+      speechAvailable: true,
+      preferences: LearningPreferences.defaults.copyWith(autoPron: AutoPron.off),
+    );
+    final (_, _) = await pumpQuiz(
+      tester,
+      items: items,
+      speech: speech,
+      preferences: LearningPreferences.defaults.copyWith(autoPron: AutoPron.off),
+    );
+
+    // 单词语料池 → 拼写题：随便写错，进入反馈态
+    expect(expected.first.type, QuestionType.spelling);
+    await tester.enterText(find.byType(TextField), 'zzz');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+
+    expect(find.text('答错了。'), findsOneWidget);
+    final before = speech.calls.length;
+    final speaker = find.byIcon(Icons.volume_up_outlined);
+    expect(speaker, findsOneWidget);
+    await tester.tap(speaker);
+    await tester.pump();
+    expect(speech.calls.length, before + 1);
+  });
+
+  testWidgets('今日新词已学完：错误页提示去计划页调整并可跳转', (tester) async {
+    await pumpQuiz(
+      tester,
+      items: [testItem('w0', 'abandon')],
+      book: testBook(dailyNewLimit: 0),
+    );
+
+    expect(find.text('今日新词已学完'), findsOneWidget);
+    expect(find.text('今日新词已学完，去计划页调整。'), findsOneWidget);
+    await tester.tap(find.text('去计划页调整'));
+    await tester.pumpAndSettle();
+    expect(find.text('计划页'), findsOneWidget);
   });
 }

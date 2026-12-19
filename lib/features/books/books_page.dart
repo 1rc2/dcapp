@@ -194,6 +194,27 @@ class _BooksBody extends ConsumerWidget {
               minimumSize: const Size.fromHeight(50),
             ),
           ),
+          const SizedBox(height: 8),
+          // 0.14：测试局与词汇量测评都是独立入口，不影响日常学习进度。
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => context.push('/test'),
+                  icon: const Icon(Icons.fact_check_outlined, size: 18),
+                  label: const Text('测试局'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => context.push('/vocab'),
+                  icon: const Icon(Icons.query_stats_outlined, size: 18),
+                  label: const Text('词汇量测评'),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 16),
           for (final overview in books) ...[
             _BookCard(overview: overview),

@@ -125,6 +125,64 @@ void main() {
     );
   });
 
+  test('词书分层：完整版/核心版单独成书、进度独立、书名带 ·核心', () async {
+    var cards = await repository.list();
+    final before = cards.firstWhere((card) => card.id == 'official_cet4');
+    expect(before.coreWordCount, 4, reason: '测试词典只有 4 词，核心版不超过总量');
+    expect(before.coreStatus, OfficialBookStatus.notAdded);
+
+    final core = await repository.addToPlan(
+      'official_cet4',
+      edition: BookEdition.core,
+    );
+    expect(core.title, '四级核心·核心');
+    expect(core.edition, BookEdition.core);
+    final db = await testDb.database.database;
+    final coreBook = (await db.query(
+      'word_book',
+      where: 'id = ?',
+      whereArgs: [core.userBookId],
+    )).single;
+    expect(coreBook['name'], '四级核心·核心');
+    expect(coreBook['edition'], 'core');
+    expect(coreBook['source_book_id'], 'official_cet4');
+
+    final full = await repository.addToPlan('official_cet4');
+    expect(full.userBookId, isNot(core.userBookId), reason: '两版各是一本书');
+    expect(full.edition, BookEdition.full);
+
+    cards = await repository.list();
+    var cet4 = cards.firstWhere((card) => card.id == 'official_cet4');
+    expect(cet4.status, OfficialBookStatus.active);
+    expect(cet4.coreStatus, OfficialBookStatus.active);
+    expect(cet4.coreUserBookId, core.userBookId);
+    expect(cet4.subtitle, contains('完整 4 词'));
+    expect(cet4.subtitle, contains('核心 4 词'));
+
+    // 进度完全独立：只推进核心版的 abandon。
+    await db.update(
+      'word_item',
+      {'status': 'review'},
+      where: 'word_book_id = ? AND word_key = ?',
+      whereArgs: [core.userBookId, 'abandon'],
+    );
+    cards = await repository.list();
+    cet4 = cards.firstWhere((card) => card.id == 'official_cet4');
+    expect(cet4.coreLearned, 1);
+    expect(cet4.learned, 0);
+
+    await expectLater(
+      repository.addToPlan('official_cet4', edition: BookEdition.core),
+      throwsA(
+        isA<ValidationFailure>().having(
+          (e) => e.message,
+          'message',
+          contains('已经在计划中'),
+        ),
+      ),
+    );
+  });
+
   test('移出计划只改状态：进度与错词保留，重新加入接着学', () async {
     final added = await repository.addToPlan('official_cet4');
     final db = await testDb.database.database;

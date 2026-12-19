@@ -127,6 +127,7 @@ class SqliteSearchRepository implements SearchRepository {
             .toList(growable: false),
         planBookNames: status?.plan ?? hit.planBookNames,
         learnedBookNames: status?.learned ?? hit.learnedBookNames,
+        cutBookNames: status?.cut ?? hit.cutBookNames,
       );
     }).toList(growable: true)
       ..sort(SearchHit.compare);
@@ -168,7 +169,7 @@ class SqliteSearchRepository implements SearchRepository {
       if (query.hasChinese) definitionContains,
     ];
     return db.rawQuery(
-      '''SELECT i.word_key, i.word, i.phonetic, i.status, b.name AS book_name, d.text AS def_text
+      '''SELECT i.word_key, i.word, i.phonetic, i.status, i.cut_at, b.name AS book_name, d.text AS def_text
          FROM word_item i
          JOIN word_book b ON b.id = i.word_book_id
          LEFT JOIN word_definition d ON d.word_item_id = i.id AND d.deleted_at IS NULL
@@ -191,7 +192,7 @@ class SqliteSearchRepository implements SearchRepository {
   }
 
   List<SearchHit> _aggregateMainRows(List<Map<String, Object?>> rows, SearchQuery query) {
-    final byKey = <String, ({String word, String? phonetic, Set<String> defs, Set<String> books, Set<String> learned})>{};
+    final byKey = <String, ({String word, String? phonetic, Set<String> defs, Set<String> books, Set<String> learned, Set<String> cut})>{};
     for (final row in rows) {
       final key = row['word_key'] as String;
       final entry = byKey.putIfAbsent(
@@ -202,11 +203,13 @@ class SqliteSearchRepository implements SearchRepository {
           defs: <String>{},
           books: <String>{},
           learned: <String>{},
+          cut: <String>{},
         ),
       );
       final bookName = row['book_name'] as String;
       entry.books.add(bookName);
       if (row['status'] != 'new') entry.learned.add(bookName);
+      if (row['cut_at'] != null) entry.cut.add(bookName);
       final text = row['def_text'] as String?;
       if (text != null && text.trim().isNotEmpty) entry.defs.add(text.trim());
     }
@@ -222,22 +225,23 @@ class SqliteSearchRepository implements SearchRepository {
         matchKind: _kindOf(item.key, null, defs, query),
         planBookNames: value.books.toList(growable: false)..sort(),
         learnedBookNames: value.learned.toList(growable: false)..sort(),
+        cutBookNames: value.cut.toList(growable: false)..sort(),
       );
     }).toList(growable: false);
   }
 
-  Future<Map<String, ({List<String> plan, List<String> learned})>> _planStatus(
+  Future<Map<String, ({List<String> plan, List<String> learned, List<String> cut})>> _planStatus(
     Database db,
     List<String> wordKeys,
   ) async {
-    final result = <String, ({List<String> plan, List<String> learned})>{};
+    final result = <String, ({List<String> plan, List<String> learned, List<String> cut})>{};
     const chunkSize = 400;
     for (var start = 0; start < wordKeys.length; start += chunkSize) {
       final end = (start + chunkSize < wordKeys.length) ? start + chunkSize : wordKeys.length;
       final chunk = wordKeys.sublist(start, end);
       final placeholders = List.filled(chunk.length, '?').join(',');
       final rows = await db.rawQuery(
-        '''SELECT i.word_key, b.name AS book_name, i.status
+        '''SELECT i.word_key, b.name AS book_name, i.status, i.cut_at
            FROM word_item i
            JOIN word_book b ON b.id = i.word_book_id
            WHERE b.deleted_at IS NULL AND b.state = 'active' AND i.deleted_at IS NULL
@@ -246,15 +250,20 @@ class SqliteSearchRepository implements SearchRepository {
       );
       for (final row in rows) {
         final key = row['word_key'] as String;
-        final entry = result.putIfAbsent(key, () => (plan: <String>[], learned: <String>[]));
+        final entry = result.putIfAbsent(
+          key,
+          () => (plan: <String>[], learned: <String>[], cut: <String>[]),
+        );
         final name = row['book_name'] as String;
         if (!entry.plan.contains(name)) entry.plan.add(name);
         if (row['status'] != 'new' && !entry.learned.contains(name)) entry.learned.add(name);
+        if (row['cut_at'] != null && !entry.cut.contains(name)) entry.cut.add(name);
       }
     }
     for (final entry in result.values) {
       entry.plan.sort();
       entry.learned.sort();
+      entry.cut.sort();
     }
     return result;
   }

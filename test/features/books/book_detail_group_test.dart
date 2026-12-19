@@ -101,6 +101,33 @@ class _FakeItems implements WordItemRepository {
       const [];
 
   @override
+  Future<void> setCut(String wordItemId, {required bool cut}) async {}
+
+  @override
+  Future<List<WordItem>> cutWords(
+    String bookId, {
+    int limit = 200,
+    int offset = 0,
+  }) async =>
+      const [];
+
+  @override
+  Future<int> cutCount(String bookId) async => 0;
+
+  @override
+  Future<void> dismissWrongWord(String wordItemId) async {}
+
+  @override
+  Future<List<WordItem>> sampleForTest(
+    String bookId, {
+    required int limit,
+  }) async =>
+      items.take(limit).toList();
+
+  @override
+  Future<void> markWrongForRetry(String wordItemId) async {}
+
+  @override
   Future<void> updateDefinition({
     required String wordItemId,
     required String text,
@@ -183,5 +210,53 @@ void main() {
     await tester.tap(find.text('第二单元'));
     await tester.pumpAndSettle();
     expect(find.text('accent'), findsOneWidget);
+  });
+
+  testWidgets('词书详情：每条词有朗读按钮；新词学完提示去计划页且本页不再改上限', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final items = [_item('w1', 'abandon', 1)];
+    final book = WordBook(
+      id: 'book_1',
+      name: '限额词书',
+      dailyNewLimit: 20,
+      createdAt: DateTime(2026, 12, 18, 9),
+      updatedAt: DateTime(2026, 12, 18, 9),
+    );
+    final overview = BookOverview(
+      book: book,
+      stats: const BookStats(total: 1, learned: 0, dueToday: 0, mastered: 0),
+      learnedTodayNew: 20,
+      reviewedToday: 0,
+      wrongCount: 0,
+      userDefinitionWords: 1,
+      dictDefinitionWords: 0,
+      missingDefinitionWords: 0,
+      totalReviews: 0,
+      correctReviews: 0,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          bookOverviewProvider('book_1').overrideWith((ref) async => overview),
+          wordItemRepositoryProvider.overrideWithValue(_FakeItems(items)),
+          appSettingsProvider.overrideWith(
+            (ref) async => const AppSettingsSnapshot(boldMode: BoldMode.source),
+          ),
+        ],
+        child: const MaterialApp(home: BookDetailPage(bookId: 'book_1')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 默认展开第一个单元，词条行的喇叭可见
+    expect(find.byIcon(Icons.volume_up_outlined), findsWidgets);
+    expect(find.text('今日新词已学完，去计划页调整'), findsOneWidget);
+    expect(find.text('去计划页'), findsOneWidget);
+    // 0.11：本页不再提供改上限入口
+    expect(find.textContaining('上限 '), findsNothing);
   });
 }

@@ -45,6 +45,7 @@ void main() {
         license: 'MIT',
         source: 'ECDICT',
         status: OfficialBookStatus.notAdded,
+        coreWordCount: 1155,
       ),
       const OfficialBookSummary(
         id: 'official_cet6',
@@ -57,6 +58,7 @@ void main() {
         status: OfficialBookStatus.removed,
         userBookId: 'b6',
         learned: 120,
+        coreWordCount: 1623,
       ),
     ];
     await tester.pumpWidget(
@@ -83,13 +85,17 @@ void main() {
 
     expect(find.text('四级核心'), findsOneWidget);
     expect(find.text('六级核心'), findsOneWidget);
-    expect(find.text('未添加'), findsOneWidget);
+    // 0.12 词书分层：卡片上同时能看到两版词量，加入时可分别选择。
+    expect(find.textContaining('核心 1155 词'), findsWidgets);
+    expect(find.textContaining('核心版 1155 词'), findsOneWidget);
+    expect(find.textContaining('核心版 1623 词'), findsOneWidget);
+    expect(find.text('未添加'), findsWidgets);
     expect(find.text('已移除·进度保留'), findsOneWidget);
-    expect(find.text('加入计划'), findsOneWidget);
+    expect(find.text('加入计划'), findsWidgets);
     // 我的词书：计划中可移出，已移出可重新加入（进度保留）。
     expect(find.text('我的四级'), findsOneWidget);
     expect(find.text('我的雅思'), findsOneWidget);
-    expect(find.text('已移出'), findsOneWidget);
+    expect(find.text('已移出'), findsWidgets);
     expect(find.text('移出计划'), findsOneWidget);
     expect(find.text('重新加入'), findsNWidgets(2));
     expect(find.textContaining('ECDICT'), findsWidgets);

@@ -39,11 +39,15 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
 
     final db = await _database.database;
     final ownedRows = await db.rawQuery(
-      '''SELECT id, source_book_id, state, name FROM word_book
+      '''SELECT id, source_book_id, edition, state, name FROM word_book
          WHERE deleted_at IS NULL AND source_book_id IS NOT NULL''',
     );
     final owned = {
-      for (final row in ownedRows) row['source_book_id'] as String: row,
+      for (final row in ownedRows)
+        _ownedKey(
+          row['source_book_id'] as String,
+          row['edition'] as String? ?? 'full',
+        ): row,
     };
 
     final ownedBookIds = ownedRows
@@ -53,14 +57,18 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
 
     final summaries = <OfficialBookSummary>[];
     for (final template in templates) {
-      final row = owned[template.id];
-      final status = row == null
-          ? OfficialBookStatus.notAdded
-          : (row['state'] == 'removed'
-                ? OfficialBookStatus.removed
-                : OfficialBookStatus.active);
-      final userBookId = row?['id'] as String?;
-      final stat = progress[userBookId];
+      final fullRow = owned[_ownedKey(template.id, 'full')];
+      final coreCount = supportsCoreEdition(
+        id: template.id,
+        source: template.source,
+      )
+          ? coreEditionWordCount(template.wordCount)
+          : null;
+      final coreRow = coreCount == null
+          ? null
+          : owned[_ownedKey(template.id, 'core')];
+      final fullStat = progress[fullRow?['id'] as String?];
+      final coreStat = progress[coreRow?['id'] as String?];
       summaries.add(
         OfficialBookSummary(
           id: template.id,
@@ -70,17 +78,33 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
           wordCount: template.wordCount,
           license: template.license,
           source: _displaySource(template.source),
-          status: status,
-          userBookId: userBookId,
-          learned: (stat?['learned'] as num?)?.toInt() ?? 0,
-          dueCount: (stat?['due'] as num?)?.toInt() ?? 0,
-          overlaps: status == OfficialBookStatus.active && userBookId != null
-              ? await _overlapsOf(db, userBookId)
+          status: _statusOf(fullRow),
+          userBookId: fullRow?['id'] as String?,
+          learned: (fullStat?['learned'] as num?)?.toInt() ?? 0,
+          dueCount: (fullStat?['due'] as num?)?.toInt() ?? 0,
+          overlaps: fullRow != null
+              ? await _overlapsOf(db, fullRow['id'] as String)
               : const [],
+          coreWordCount: coreCount,
+          coreUserBookId: coreRow?['id'] as String?,
+          coreStatus: _statusOf(coreRow),
+          coreLearned: (coreStat?['learned'] as num?)?.toInt() ?? 0,
+          coreDueCount: (coreStat?['due'] as num?)?.toInt() ?? 0,
         ),
       );
     }
     return summaries;
+  }
+
+  /// 计划里的官方书以「模板 id + 版本」唯一：完整版和核心版可以同时存在。
+  static String _ownedKey(String sourceBookId, String edition) =>
+      '$sourceBookId|$edition';
+
+  static OfficialBookStatus _statusOf(Map<String, Object?>? row) {
+    if (row == null) return OfficialBookStatus.notAdded;
+    return row['state'] == 'removed'
+        ? OfficialBookStatus.removed
+        : OfficialBookStatus.active;
   }
 
   /// 卡片上的来源：ECDICT 只显示缩写，用户导入词表保留完整来源（含书名）。
@@ -134,15 +158,18 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
   }
 
   @override
-  Future<WordBook?> findOwned(String sourceBookId) async {
+  Future<WordBook?> findOwned(
+    String sourceBookId, {
+    BookEdition edition = BookEdition.full,
+  }) async {
     final db = await _database.database;
     final rows = await db.rawQuery(
-      '''SELECT id, name, description, source_book_id, daily_new_limit, daily_review_limit,
+      '''SELECT id, name, description, source_book_id, edition, daily_new_limit, daily_review_limit,
                 sort_order, state, created_at, updated_at, deleted_at
          FROM word_book
-         WHERE deleted_at IS NULL AND source_book_id = ?
+         WHERE deleted_at IS NULL AND source_book_id = ? AND edition = ?
          ORDER BY created_at ASC LIMIT 1''',
-      [sourceBookId],
+      [sourceBookId, edition.dbValue],
     );
     if (rows.isEmpty) return null;
     final row = rows.first;
@@ -151,6 +178,7 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       name: row['name'] as String,
       description: row['description'] as String?,
       sourceBookId: row['source_book_id'] as String?,
+      edition: row['edition'] as String? ?? 'full',
       dailyNewLimit: (row['daily_new_limit'] as num?)?.toInt() ?? 20,
       dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
@@ -165,7 +193,10 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
   }
 
   @override
-  Future<OfficialBookAddResult> addToPlan(String sourceBookId) async {
+  Future<OfficialBookAddResult> addToPlan(
+    String sourceBookId, {
+    BookEdition edition = BookEdition.full,
+  }) async {
     final templates = await _dictionary.officialBooks();
     OfficialBookInfo? template;
     for (final item in templates) {
@@ -177,6 +208,14 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
     if (template == null) {
       throw const ValidationFailure('这本官方词书不存在，内置词库可能没有正确安装。');
     }
+    final info = template;
+    if (edition == BookEdition.core &&
+        !supportsCoreEdition(id: info.id, source: info.source)) {
+      throw const ValidationFailure('这本词书不提供核心版。');
+    }
+    final title = edition == BookEdition.core
+        ? '${info.title}·核心'
+        : info.title;
 
     final db = await _database.database;
     final now = _clock.now();
@@ -185,15 +224,15 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
     final existing = await db.query(
       'word_book',
       columns: ['id', 'state'],
-      where: 'source_book_id = ? AND deleted_at IS NULL',
-      whereArgs: [sourceBookId],
+      where: 'source_book_id = ? AND edition = ? AND deleted_at IS NULL',
+      whereArgs: [sourceBookId, edition.dbValue],
       limit: 1,
     );
 
     if (existing.isNotEmpty) {
       final id = existing.first['id'] as String;
       if (existing.first['state'] == 'active') {
-        throw ValidationFailure('《${template.title}》已经在计划中了。');
+        throw ValidationFailure('《$title》已经在计划中了。');
       }
       final learned =
           Sqflite.firstIntValue(
@@ -212,29 +251,44 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       );
       return OfficialBookAddResult(
         userBookId: id,
-        title: template.title,
-        wordCount: template.wordCount,
+        title: title,
+        wordCount: await _wordCountOf(db, id),
         resumed: true,
         learnedBefore: learned,
         overlaps: await _overlapsOf(db, id),
+        edition: edition,
       );
     }
 
-    final entries = await _dictionary.officialBookEntries(sourceBookId);
+    var entries = await _dictionary.officialBookEntries(sourceBookId);
     if (entries.isEmpty) {
       throw const ValidationFailure('这本官方词书没有词条，内置词库可能没有正确安装。');
+    }
+    if (edition == BookEdition.core) {
+      // 核心版：按书内词频（freq_rank 升序）取前 30%，至少 500 词。
+      // 词频缺失的排在最后，不影响已排好的高频词。
+      final size = coreEditionWordCount(entries.length);
+      final ordered = [...entries]
+        ..sort((a, b) {
+          final rankA = a.freqRank ?? 1 << 30;
+          final rankB = b.freqRank ?? 1 << 30;
+          if (rankA != rankB) return rankA.compareTo(rankB);
+          return a.wordKey.compareTo(b.wordKey);
+        });
+      entries = ordered.take(size).toList(growable: false);
     }
 
     final bookId = _ids.next();
     await db.transaction((txn) async {
       await txn.insert('word_book', {
         'id': bookId,
-        'name': template!.title,
-        'description': _displaySource(template.source),
+        'name': title,
+        'description': _displaySource(info.source),
         'source_book_id': sourceBookId,
+        'edition': edition.dbValue,
         'daily_new_limit': 20,
         'daily_review_limit': 60,
-        'sort_order': template.sortOrder,
+        'sort_order': info.sortOrder,
         'state': BookState.active.dbValue,
         'created_at': millis,
         'updated_at': millis,
@@ -299,13 +353,23 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
 
     return OfficialBookAddResult(
       userBookId: bookId,
-      title: template.title,
+      title: title,
       wordCount: entries.length,
       resumed: false,
       learnedBefore: 0,
       overlaps: await _overlapsOf(db, bookId),
+      edition: edition,
     );
   }
+
+  static Future<int> _wordCountOf(Database db, String bookId) async =>
+      Sqflite.firstIntValue(
+        await db.rawQuery(
+          'SELECT COUNT(*) FROM word_item WHERE word_book_id = ? AND deleted_at IS NULL',
+          [bookId],
+        ),
+      ) ??
+      0;
 
   @override
   Future<void> removeFromPlan(String userBookId) async {

@@ -31,7 +31,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     final nowMillis = now.millisecondsSinceEpoch;
 
     final books = await db.rawQuery(
-      '''SELECT id, name, description, source_book_id, daily_new_limit, daily_review_limit,
+      '''SELECT id, name, description, source_book_id, edition, daily_new_limit, daily_review_limit,
                 sort_order, state, created_at, updated_at, deleted_at
          FROM word_book
          WHERE deleted_at IS NULL${includeRemoved ? '' : " AND state = 'active'"}
@@ -45,12 +45,13 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
                 COALESCE(SUM(CASE WHEN i.status IN ('learning','review','mastered') THEN 1 ELSE 0 END), 0) AS learned,
                 COALESCE(SUM(CASE WHEN i.status = 'mastered' THEN 1 ELSE 0 END), 0) AS mastered,
                 COALESCE(SUM(CASE WHEN i.next_review_at IS NOT NULL AND i.next_review_at <= ?
-                                   AND i.status <> 'suspended' THEN 1 ELSE 0 END), 0) AS due_today,
-                COALESCE(SUM(CASE WHEN i.last_review_correct = 0 THEN 1 ELSE 0 END), 0) AS wrong_count,
+                                   AND i.status <> 'suspended' AND i.cut_at IS NULL THEN 1 ELSE 0 END), 0) AS due_today,
+                COALESCE(SUM(CASE WHEN i.last_review_correct = 0 AND i.cut_at IS NULL THEN 1 ELSE 0 END), 0) AS wrong_count,
                 COALESCE(SUM(CASE WHEN COALESCE(d.user_count, 0) > 0 THEN 1 ELSE 0 END), 0) AS user_words,
                 COALESCE(SUM(CASE WHEN COALESCE(d.user_count, 0) = 0
                                    AND COALESCE(d.dict_count, 0) > 0 THEN 1 ELSE 0 END), 0) AS dict_words,
-                COALESCE(SUM(CASE WHEN COALESCE(d.def_total, 0) = 0 THEN 1 ELSE 0 END), 0) AS missing_words
+                COALESCE(SUM(CASE WHEN COALESCE(d.def_total, 0) = 0 THEN 1 ELSE 0 END), 0) AS missing_words,
+                COALESCE(SUM(CASE WHEN i.cut_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS cut_count
          FROM word_item i
          LEFT JOIN (
            SELECT word_item_id,
@@ -107,6 +108,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
               name: row['name'] as String,
               description: row['description'] as String?,
               sourceBookId: row['source_book_id'] as String?,
+              edition: row['edition'] as String? ?? 'full',
               dailyNewLimit: _int(row['daily_new_limit'], fallback: 20),
               dailyReviewLimit: _int(
                 row['daily_review_limit'],
@@ -130,6 +132,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
             missingDefinitionWords: _int(item?['missing_words']),
             totalReviews: _int(review?['total_reviews']),
             correctReviews: _int(review?['correct_reviews']),
+            cutCount: _int(item?['cut_count']),
             lastReviewedAt: review?['last_at'] == null
                 ? null
                 : DateTime.fromMillisecondsSinceEpoch(_int(review?['last_at'])),

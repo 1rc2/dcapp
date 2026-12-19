@@ -38,6 +38,13 @@ class QuizPlanEstimate {
   String toString() => '$newWords 新词 + $reviewWords 复习 ≈ $questions 题';
 }
 
+/// 0.12 积压判定：待复习 > 新词上限 × 3 且 > 60（10 §6.1）。
+///
+/// 计划页与开局共用同一口径：积压时默认顺延新词、只排复习，
+/// 但不修改任何配额；用户点「恢复新词」才在今天学新词。
+bool isBacklog({required int dueToday, required int totalNewLimit}) =>
+    totalNewLimit > 0 && dueToday > totalNewLimit * 3 && dueToday > 60;
+
 QuizPlanEstimate estimateQuizPlan({
   required int newWords,
   required int reviewWords,

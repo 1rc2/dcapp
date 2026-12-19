@@ -95,6 +95,60 @@ class _LearningPreferencesPageState
               ),
               const Divider(height: 24),
               const _SectionTitle('题型'),
+              // 0.14 三档预设：只批量改下面的题型开关，不引入隐藏行为。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '题型预设',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SegmentedButton<QuizPreset>(
+                      key: const ValueKey('quiz-preset'),
+                      segments: [
+                        for (final preset in QuizPreset.values)
+                          ButtonSegment(
+                            value: preset,
+                            label: Text(preset.label),
+                          ),
+                      ],
+                      selected: {
+                        if (prefs.quizPreset != null) prefs.quizPreset!,
+                      },
+                      emptySelectionAllowed: true,
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onSelectionChanged: (selection) {
+                        if (selection.isEmpty) return;
+                        final preset = selection.first;
+                        if (preset == prefs.quizPreset) return;
+                        _save(prefs.applyPreset(preset));
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      prefs.quizPreset == null
+                          ? '当前：自定义（按下面的开关出题）'
+                          : '当前：${prefs.quizPreset!.label} · '
+                              '${prefs.quizPreset!.description}',
+                      key: const ValueKey('quiz-preset-label'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               SwitchListTile(
                 title: const Text('看词选义'),
                 subtitle: const Text('认识档。锁定开启，作为新词第一次出现。'),
@@ -192,6 +246,24 @@ class _LearningPreferencesPageState
               ),
               const Divider(height: 24),
               const _SectionTitle('展示'),
+              SwitchListTile(
+                title: const Text('例句'),
+                subtitle: const Text('词书详情展开词条时显示 Tatoeba 例句；刷题只在作答后的反馈里出 1 条。'),
+                value: prefs.showExamples,
+                onChanged: (value) => _save(prefs.copyWith(showExamples: value)),
+              ),
+              SwitchListTile(
+                title: const Text('词组'),
+                subtitle: const Text('显示 ECDICT 的多词条目（每词最多 3 条）。'),
+                value: prefs.showPhrases,
+                onChanged: (value) => _save(prefs.copyWith(showPhrases: value)),
+              ),
+              SwitchListTile(
+                title: const Text('词根'),
+                subtitle: const Text('显示自建的高频词根、释义与示例词；匹配不到时明确说明。'),
+                value: prefs.showRoots,
+                onChanged: (value) => _save(prefs.copyWith(showRoots: value)),
+              ),
               _SegmentTile<int>(
                 title: '选项数',
                 value: prefs.optionCount,

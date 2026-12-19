@@ -31,4 +31,15 @@ void main() {
       expect(estimate.minutes, 0);
     });
   });
+
+  group('0.12 积压判定（计划页默认顺延新词）', () {
+    test('待复习 > 新词上限×3 且 >60 才算积压', () {
+      expect(isBacklog(dueToday: 61, totalNewLimit: 20), isTrue);
+      expect(isBacklog(dueToday: 60, totalNewLimit: 20), isFalse);
+      expect(isBacklog(dueToday: 61, totalNewLimit: 0), isFalse,
+          reason: '新词上限为 0 时本来就只复习，不算积压');
+      expect(isBacklog(dueToday: 61, totalNewLimit: 30), isFalse,
+          reason: '61 不大于 90');
+    });
+  });
 }

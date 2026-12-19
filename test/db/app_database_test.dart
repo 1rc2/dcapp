@@ -23,13 +23,13 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('全新安装：直接执行当前基线，14 张表、无历史遗留列', () async {
+  test('全新安装：直接执行当前基线，20 张表、无历史遗留列', () async {
     final path = dbPath('fresh.db');
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 12);
-    expect(schemaVersion, 12);
+    expect(await db.getVersion(), 15);
+    expect(schemaVersion, 15);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -43,13 +43,19 @@ void main() {
       'app_setting',
       'app_settings',
       'chat_message',
+      'example_sentence',
       'import_session',
       'reading_test_record',
       'review_log',
       'session_word_result',
+      'test_answer',
+      'test_session',
+      'vocab_test',
       'word_book',
       'word_definition',
       'word_item',
+      'word_phrase',
+      'word_root',
     });
     expect(tables, isNot(contains('ai_config')));
 
@@ -68,6 +74,8 @@ void main() {
         'unit_title',
         'section_index',
         'section_title',
+        // v13：斩词
+        'cut_at',
       ]),
     );
     expect(itemColumns, isNot(contains('legacy_memory_level')));
@@ -94,6 +102,10 @@ void main() {
     expect(prefsRow['option_count'], 4);
     expect(prefsRow['word_order'], 'book');
     expect(prefsRow['today_new_override'], isNull);
+    // v14：内容展示开关默认全开。
+    expect(prefsRow['show_examples'], 1);
+    expect(prefsRow['show_phrases'], 1);
+    expect(prefsRow['show_roots'], 1);
 
     expect(itemColumns, isNot(contains('definition')));
 
@@ -108,7 +120,7 @@ void main() {
     )).map((r) => r['name']).toSet();
     expect(
       bookColumns,
-      containsAll(['source_book_id', 'state', 'daily_review_limit']),
+      containsAll(['source_book_id', 'state', 'daily_review_limit', 'edition']),
     );
 
     // v11：AI 对话与阅读测试记录，都不含调度字段。
@@ -156,7 +168,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 12);
+    expect(await reopened.getVersion(), 15);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -174,7 +186,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 12);
+    expect(await db.getVersion(), 15);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -217,7 +229,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 12);
+    expect(await restored.getVersion(), 15);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -325,7 +337,7 @@ void main() {
     );
   });
 
-  test('v4 库增量升级到 v12：补齐列与结算/偏好表，旧数据保留', () async {
+  test('v4 库增量升级到 v15：补齐列与结算/偏好/内容/测试表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -366,7 +378,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 12);
+    expect(await db.getVersion(), 15);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -379,7 +391,48 @@ void main() {
     final itemColumns = (await db.rawQuery(
       'PRAGMA table_info(word_item)',
     )).map((r) => r['name']).toSet();
-    expect(itemColumns, containsAll(['correct_streak', 'last_correct_day']));
+    expect(itemColumns, containsAll(['correct_streak', 'last_correct_day', 'cut_at']));
+    // v13：旧库补 edition，默认完整版；旧词条默认未斩。
+    expect(row['edition'], 'full');
+    // v14：三张内容表升级后为空，等内容幂等铺设。
+    for (final table in const ['example_sentence', 'word_phrase', 'word_root']) {
+      expect(
+        Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')),
+        0,
+        reason: '$table 升级后应为空，等内容幂等铺设',
+      );
+    }
+    // v15：测试局 / 词汇量测评表升级后为空，且不参与调度。
+    for (final table in const ['test_session', 'test_answer', 'vocab_test']) {
+      expect(
+        Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')),
+        0,
+        reason: '$table 升级后应为空',
+      );
+    }
+    final vocabColumns = (await db.rawQuery(
+      'PRAGMA table_info(vocab_test)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      vocabColumns,
+      containsAll([
+        'taken_at',
+        'estimated_low',
+        'estimated_high',
+        'known_count',
+        'unsure_count',
+        'unknown_count',
+        'band_json',
+      ]),
+    );
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery(
+          "SELECT COUNT(*) FROM word_item WHERE cut_at IS NOT NULL",
+        ),
+      ),
+      0,
+    );
     // v12：旧库补分组列，所有旧词条落到默认单元 0（单单元）。
     expect(
       itemColumns,
@@ -430,6 +483,10 @@ void main() {
     expect(prefsRows.single['option_count'], 4);
     expect(prefsRows.single['spell_scope'], 'all');
     expect(prefsRows.single['today_new_override'], isNull);
+    // v14：旧库补内容展示开关，默认全开。
+    expect(prefsRows.single['show_examples'], 1);
+    expect(prefsRows.single['show_phrases'], 1);
+    expect(prefsRows.single['show_roots'], 1);
     // 升级后按旧格式插入（不带 rating/q_value 等新列），模拟历史记录。
     await db.insert('review_log', {
       'id': 'old_log',

@@ -149,6 +149,23 @@ void main() {
     expect(hits.any((hit) => hit.wordKey == 'apply'), isFalse);
   });
 
+  test('斩词不删词条：搜索仍命中，并带「已斩」状态', () async {
+    final bookId = await insertUserBookWithWord('husband', 'n. 丈夫');
+    final db = await testDb.database.database;
+    await db.update(
+      'word_item',
+      {'cut_at': clock.now().millisecondsSinceEpoch},
+      where: 'word_book_id = ?',
+      whereArgs: [bookId],
+    );
+    final hits = await search('husband');
+    expect(hits, isNotEmpty);
+    expect(hits.first.wordKey, 'husband');
+    expect(hits.first.isCut, isTrue);
+    expect(hits.first.cutBookNames, ['我的词书']);
+    expect(hits.first.inPlan, isTrue);
+  });
+
   test('个人词书内搜索：不混入内置词库的其他词', () async {
     final bookId = await insertUserBookWithWord('husband', 'n. 丈夫');
     final hits = await search('band', bookId: bookId);

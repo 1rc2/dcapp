@@ -92,6 +92,29 @@ enum WordOrder {
       value == 'random' ? WordOrder.random : WordOrder.book;
 }
 
+/// 0.14 三档题型预设（只批量改现有开关，不引入隐藏行为）。
+///
+/// 用户改完任何一个单项后，五个开关不再完全匹配任一预设，
+/// UI 显示「自定义」，下次仍按当前开关出题。
+enum QuizPreset {
+  light('light', '轻量', '只保留看词选义和义选词'),
+  standard('standard', '标准', '默认：加听音选义与拼写'),
+  strong('strong', '强化', '再加听音拼写；判断配对始终锁定开启');
+
+  const QuizPreset(this.dbValue, this.label, this.description);
+
+  final String dbValue;
+  final String label;
+  final String description;
+
+  static QuizPreset? fromDb(String? value) => switch (value) {
+        'light' => QuizPreset.light,
+        'strong' => QuizPreset.strong,
+        'standard' => QuizPreset.standard,
+        _ => null,
+      };
+}
+
 class LearningPreferences {
   const LearningPreferences({
     this.pronAccent = PronAccent.us,
@@ -110,6 +133,9 @@ class LearningPreferences {
     this.wrongStrategy = 'next_review',
     this.todayNewOverride,
     this.overrideDate,
+    this.showExamples = true,
+    this.showPhrases = true,
+    this.showRoots = true,
   });
 
   final PronAccent pronAccent;
@@ -140,6 +166,13 @@ class LearningPreferences {
   /// `today_new_override` 的日期键（YYYY-MM-DD），不是今天即失效。
   final String? overrideDate;
 
+  /// 0.13 内容展示开关：例句 / 词组 / 词根，默认全开。
+  final bool showExamples;
+  final bool showPhrases;
+  final bool showRoots;
+
+  bool get hasAnyContentSwitch => showExamples || showPhrases || showRoots;
+
   static const LearningPreferences defaults = LearningPreferences();
 
   /// 判断题是保底题型，永远开启（10 §4.1）。
@@ -156,6 +189,31 @@ class LearningPreferences {
   /// 听音题是否真正可用：总开关 + 单题型开关。
   bool get effectiveListen2def => audioQuestions && listen2def;
   bool get effectiveListenSpell => audioQuestions && listenSpell;
+
+  /// 当前五个题型开关完全匹配哪一档预设；都不匹配时为 null（自定义）。
+  QuizPreset? get quizPreset {
+    if (en2def && def2en && !listen2def && !spell && !listenSpell) {
+      return QuizPreset.light;
+    }
+    if (en2def && def2en && listen2def && spell && !listenSpell) {
+      return QuizPreset.standard;
+    }
+    if (en2def && def2en && listen2def && spell && listenSpell) {
+      return QuizPreset.strong;
+    }
+    return null;
+  }
+
+  bool get isCustomQuizPreset => quizPreset == null;
+
+  /// 应用三档预设：只改题型开关，发音 / 拼写范围 / 选项数等保持不动。
+  LearningPreferences applyPreset(QuizPreset preset) => copyWith(
+        en2def: true,
+        def2en: true,
+        listen2def: preset != QuizPreset.light,
+        spell: preset != QuizPreset.light,
+        listenSpell: preset == QuizPreset.strong,
+      );
 
   /// 用户是否还能关掉这个题型（用于设置页置灰）。
   bool canDisable(QuestionType type) {
@@ -212,6 +270,9 @@ class LearningPreferences {
     bool clearTodayNewOverride = false,
     String? overrideDate,
     bool clearOverrideDate = false,
+    bool? showExamples,
+    bool? showPhrases,
+    bool? showRoots,
   }) {
     return LearningPreferences(
       pronAccent: pronAccent ?? this.pronAccent,
@@ -231,6 +292,9 @@ class LearningPreferences {
       todayNewOverride:
           clearTodayNewOverride ? null : (todayNewOverride ?? this.todayNewOverride),
       overrideDate: clearOverrideDate ? null : (overrideDate ?? this.overrideDate),
+      showExamples: showExamples ?? this.showExamples,
+      showPhrases: showPhrases ?? this.showPhrases,
+      showRoots: showRoots ?? this.showRoots,
     );
   }
 
@@ -254,6 +318,9 @@ class LearningPreferences {
       wrongStrategy: 'next_review',
       todayNewOverride: (row['today_new_override'] as num?)?.toInt(),
       overrideDate: row['override_date'] as String?,
+      showExamples: _bool(row['show_examples'], true),
+      showPhrases: _bool(row['show_phrases'], true),
+      showRoots: _bool(row['show_roots'], true),
     );
   }
 
@@ -275,6 +342,9 @@ class LearningPreferences {
         'wrong_strategy': 'next_review',
         'today_new_override': todayNewOverride,
         'override_date': overrideDate,
+        'show_examples': showExamples ? 1 : 0,
+        'show_phrases': showPhrases ? 1 : 0,
+        'show_roots': showRoots ? 1 : 0,
       };
 
   static bool _bool(Object? value, bool fallback) {

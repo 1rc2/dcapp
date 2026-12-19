@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../core/failure.dart';
+import '../../core/settings_keys.dart';
 import '../../domain/entities/word_definition.dart';
 import '../../domain/library/official_library.dart';
 import '../../domain/search/search.dart';
@@ -279,8 +280,50 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         statuses: statusById,
         onAdd: (card) async {
           try {
+            // 0.12 修复：支持分层的考试词书先选完整版/核心版，
+            // 默认沿用上次选择；不支持分层的书（高频核心）直接加入完整版。
+            var edition = BookEdition.full;
+            final settings = ref.read(settingsRepositoryProvider);
+            if (card.coreAvailable) {
+              final saved = BookEdition.fromDb(
+                await settings.read(SettingKeys.lastOfficialEdition),
+              );
+              if (!sheetContext.mounted) return;
+              final picked = await showDialog<BookEdition>(
+                context: sheetContext,
+                builder: (dialogContext) => SimpleDialog(
+                  title: Text('加入《${card.title}》'),
+                  children: [
+                    SimpleDialogOption(
+                      onPressed: () =>
+                          Navigator.pop(dialogContext, BookEdition.full),
+                      child: _EditionOption(
+                        label: '完整版',
+                        detail: '${card.wordCount} 词',
+                        selected: saved == BookEdition.full,
+                      ),
+                    ),
+                    SimpleDialogOption(
+                      onPressed: () =>
+                          Navigator.pop(dialogContext, BookEdition.core),
+                      child: _EditionOption(
+                        label: '核心版',
+                        detail: '${card.coreWordCount} 词 · 词频前 30%，进度独立',
+                        selected: saved == BookEdition.core,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+              if (picked == null) return;
+              edition = picked;
+            }
             final repository = await ref.read(officialBookRepositoryProvider.future);
-            final result = await repository.addToPlan(card.id);
+            final result = await repository.addToPlan(card.id, edition: edition);
+            await settings.write(
+              SettingKeys.lastOfficialEdition,
+              edition.dbValue,
+            );
             _refreshAfterChange();
             if (sheetContext.mounted) Navigator.pop(sheetContext);
             if (mounted) showToast(context, result.toastMessage);
@@ -398,6 +441,13 @@ class _ResultRow extends StatelessWidget {
                     text: '已在计划',
                     background: scheme.secondaryContainer,
                     foreground: scheme.onSecondaryContainer,
+                  ),
+                // 0.12：斩词不删词条，搜索照常能搜到，只标状态。
+                if (hit.isCut)
+                  _MiniTag(
+                    text: '已斩（不再出现）',
+                    background: scheme.errorContainer,
+                    foreground: scheme.onErrorContainer,
                   ),
               ],
             ),
@@ -558,6 +608,49 @@ class _OfficialBookAction extends StatelessWidget {
               : TextButton(onPressed: onAdd, child: Text(label)),
         ],
       ),
+    );
+  }
+}
+
+/// 版本选择项：上次选过的那版带勾，未选过默认落在完整版。
+class _EditionOption extends StatelessWidget {
+  const _EditionOption({
+    required this.label,
+    required this.detail,
+    required this.selected,
+  });
+
+  final String label;
+  final String detail;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(
+          selected ? Icons.check_circle : Icons.circle_outlined,
+          size: 18,
+          color: selected ? scheme.primary : scheme.outline,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                selected ? '$label · 上次选择' : label,
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              Text(
+                detail,
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -36,6 +36,7 @@ class SearchHit {
     this.officialBooks = const [],
     this.planBookNames = const [],
     this.learnedBookNames = const [],
+    this.cutBookNames = const [],
   });
 
   final String wordKey;
@@ -59,7 +60,13 @@ class SearchHit {
   /// 其中已学过的词书名（结果行显示「已在《四级》学过」）。
   final List<String> learnedBookNames;
 
+  /// 0.12：这个词在哪些计划词书里被「斩掉」。斩词不删除词条，
+  /// 所以搜索仍然能搜到，这里只用于展示状态。
+  final List<String> cutBookNames;
+
   bool get inPlan => planBookNames.isNotEmpty;
+
+  bool get isCut => cutBookNames.isNotEmpty;
 
   String get primaryDefinition => definitions.isEmpty ? '' : definitions.first;
 
@@ -79,6 +86,7 @@ class SearchHit {
       officialBooks: officialBooks,
       planBookNames: {...planBookNames, ...other.planBookNames}.toList(growable: false),
       learnedBookNames: {...learnedBookNames, ...other.learnedBookNames}.toList(growable: false),
+      cutBookNames: {...cutBookNames, ...other.cutBookNames}.toList(growable: false),
     );
   }
 

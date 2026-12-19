@@ -4,15 +4,18 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
+import '../../core/failure.dart';
 import '../../core/settings_keys.dart';
 import '../../platform/files/export_saver.dart';
 import '../../domain/entities/word_book.dart';
 import '../../domain/entities/word_definition.dart';
 import '../../domain/entities/word_item.dart';
+import '../../domain/library/official_library.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../common/definition_stack.dart';
 import '../common/status_views.dart';
+import '../common/word_content_panel.dart';
 import '../ai/ai_guide.dart';
 import 'edit_definition_sheet.dart';
 
@@ -41,12 +44,14 @@ class BookDetailPage extends ConsumerWidget {
               itemBuilder: (_) => overview.value!.book.isOfficial
                   ? const [
                       PopupMenuItem(value: 'ai', child: Text('AI 检验')),
+                      PopupMenuItem(value: 'cut', child: Text('已斩列表')),
                       PopupMenuItem(value: 'export', child: Text('导出 TXT')),
                       PopupMenuItem(value: 'remove', child: Text('移出计划')),
                     ]
                   : const [
                       PopupMenuItem(value: 'ai', child: Text('AI 检验')),
                       PopupMenuItem(value: 'rename', child: Text('重命名')),
+                      PopupMenuItem(value: 'cut', child: Text('已斩列表')),
                       PopupMenuItem(value: 'export', child: Text('导出 TXT')),
                       PopupMenuItem(value: 'delete', child: Text('彻底删除')),
                     ],
@@ -97,6 +102,10 @@ class BookDetailPage extends ConsumerWidget {
         final ok = await requireAiConfigured(context, ref, action: '用 AI 检验');
         if (ok && context.mounted) {
           showToast(context, 'AI 检验还在开发中；可以先在词条右侧用「问 AI」或去设置里用「AI 阅读测试」。');
+        }
+      case 'cut':
+        if (context.mounted) {
+          await context.push('/books/${overview.book.id}/cut');
         }
       case 'rename':
         final controller = TextEditingController(text: overview.book.name);
@@ -236,10 +245,6 @@ class _Header extends ConsumerWidget {
                   style: const TextStyle(fontSize: 13),
                 ),
               ),
-              TextButton(
-                onPressed: () => _editLimit(context, ref),
-                child: Text('上限 ${overview.book.dailyNewLimit}'),
-              ),
             ],
           ),
           ClipRRect(
@@ -255,6 +260,27 @@ class _Header extends ConsumerWidget {
             '我导入 ${overview.userDefinitionWords} · 词库 ${overview.dictDefinitionWords}',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
+          // 0.12 斩词：词条仍在列表/搜索里，只是不再进新词与复习队列。
+          if (overview.cutCount > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: InkWell(
+                onTap: () => context.push('/books/${overview.book.id}/cut'),
+                child: Text(
+                  '已斩 ${overview.cutCount} 个词（不再出现，点这里撤销）',
+                  style: TextStyle(fontSize: 12, color: scheme.primary),
+                ),
+              ),
+            ),
+          if (overview.learnedTodayNew >= overview.book.dailyNewLimit)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: NoticeBar(
+                message: '今日新词已学完，去计划页调整',
+                actionLabel: '去计划页',
+                onAction: () => context.go('/plan'),
+              ),
+            ),
           if (overview.missingDefinitionWords > 0)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -344,7 +370,10 @@ class _Header extends ConsumerWidget {
     if (sourceBookId == null) return;
     try {
       final repository = await ref.read(officialBookRepositoryProvider.future);
-      final result = await repository.addToPlan(sourceBookId);
+      final result = await repository.addToPlan(
+        sourceBookId,
+        edition: BookEdition.fromDb(overview.book.edition),
+      );
       ref.invalidate(bookOverviewProvider(overview.book.id));
       ref.invalidate(booksOverviewProvider);
       ref.invalidate(studySummaryProvider);
@@ -353,69 +382,6 @@ class _Header extends ConsumerWidget {
     } on Object catch (error) {
       if (context.mounted) showToast(context, '重新加入失败：$error');
     }
-  }
-
-  Future<void> _editLimit(BuildContext context, WidgetRef ref) async {
-    var limit = overview.book.dailyNewLimit;
-    final saved = await showDialog<int>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: const Text('每日新词上限'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    onPressed: limit <= 0
-                        ? null
-                        : () => setState(() => limit -= 5),
-                    icon: const Icon(Icons.remove_circle_outline),
-                  ),
-                  SizedBox(
-                    width: 64,
-                    child: Text(
-                      '$limit',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 22),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: limit >= 200
-                        ? null
-                        : () => setState(() => limit += 5),
-                    icon: const Icon(Icons.add_circle_outline),
-                  ),
-                ],
-              ),
-              const Text(
-                '范围 0~200，步进 5；0 表示只复习不学新词。',
-                style: TextStyle(fontSize: 12),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, limit),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (saved == null) return;
-    await ref
-        .read(studyOverviewRepositoryProvider)
-        .setDailyNewLimit(overview.book.id, saved);
-    ref.invalidate(bookOverviewProvider(overview.book.id));
-    ref.invalidate(booksOverviewProvider);
-    if (context.mounted) showToast(context, '每日新词上限已改为 $saved');
   }
 }
 
@@ -674,9 +640,7 @@ class _WordListState extends ConsumerState<_WordList> {
       return EmptyState(
         icon: Icons.search_off,
         title: '没有符合条件的单词',
-        message: widget.readOnly
-            ? '官方词书按词频排序，可以点上方搜索框查找。'
-            : '换个筛选条件，或去导入更多单词。',
+        message: widget.readOnly ? '官方词书按词频排序，可以点上方搜索框查找。' : '换个筛选条件，或去导入更多单词。',
         primaryLabel: widget.readOnly ? null : '导入单词',
         onPrimary: widget.readOnly
             ? null
@@ -692,9 +656,7 @@ class _WordListState extends ConsumerState<_WordList> {
         if (index >= _items.length) {
           return const Padding(
             padding: EdgeInsets.all(16),
-            child: Center(
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
           );
         }
         final item = _items[index];
@@ -705,61 +667,226 @@ class _WordListState extends ConsumerState<_WordList> {
 }
 
 /// 单词行：平铺列表与分组列表共用，样式保持一致。
-class _WordTile extends ConsumerWidget {
+class _WordTile extends ConsumerStatefulWidget {
   const _WordTile({required this.item, required this.onTap});
 
   final WordItem item;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_WordTile> createState() => _WordTileState();
+}
+
+class _WordTileState extends ConsumerState<_WordTile> {
+  late bool _cut = widget.item.isCut;
+  bool _saving = false;
+
+  /// 0.13：展开后懒加载例句/词组/词根，收起不查库。
+  bool _expanded = false;
+
+  /// 0.12 斩词：只写 cut_at。词条仍留在列表和搜索里，可随时撤销。
+  Future<void> _toggleCut() async {
+    if (_saving) return;
+    final target = !_cut;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(wordItemRepositoryProvider)
+          .setCut(widget.item.id, cut: target);
+      if (!mounted) return;
+      setState(() => _cut = target);
+      ref.invalidate(bookOverviewProvider(widget.item.wordBookId));
+      ref.invalidate(booksOverviewProvider);
+      ref.invalidate(studySummaryProvider);
+      showToast(
+        context,
+        target
+            ? '已斩掉「${widget.item.word}」，它不会再出现在新词和复习里。'
+            : '已恢复「${widget.item.word}」，会重新进入学习队列。',
+      );
+    } on Object catch (error) {
+      if (mounted) {
+        showToast(context, error is AppFailure ? error.message : '操作失败：$error');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 118,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.word,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  if (item.phonetic != null)
-                    Text(
-                      '/${item.phonetic}/',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onSurfaceVariant,
+    final item = widget.item;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: widget.onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 118,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.word,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          decoration: _cut ? TextDecoration.lineThrough : null,
+                          color: _cut ? scheme.onSurfaceVariant : null,
+                        ),
                       ),
-                    ),
-                ],
-              ),
+                      if (item.phonetic != null)
+                        Text(
+                          '/${item.phonetic}/',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      if (_cut)
+                        Container(
+                          margin: const EdgeInsets.only(top: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.errorContainer,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '已斩',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: scheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: DefinitionStack(
+                    item: item,
+                    boldMode:
+                        ref.watch(appSettingsProvider).asData?.value.boldMode ??
+                        BoldMode.source,
+                    density: DefinitionDensity.compact,
+                  ),
+                ),
+                _WordSpeakButton(word: item.word),
+                IconButton(
+                  tooltip: '问 AI',
+                  onPressed: () => context.push(
+                    '/ai/chat?wordId=${Uri.encodeComponent(item.id)}',
+                  ),
+                  icon: const Icon(Icons.forum_outlined, size: 18),
+                ),
+                IconButton(
+                  tooltip: _cut ? '撤销斩词' : '斩掉（不再出现）',
+                  onPressed: _saving ? null : _toggleCut,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          _cut ? Icons.undo : Icons.content_cut,
+                          size: 18,
+                          color: _cut
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                ),
+                _ExpandButton(
+                  expanded: _expanded,
+                  onTap: () => setState(() => _expanded = !_expanded),
+                ),
+              ],
             ),
-            Expanded(
-              child: DefinitionStack(
-                item: item,
-                boldMode:
-                    ref.watch(appSettingsProvider).asData?.value.boldMode ??
-                    BoldMode.source,
-                density: DefinitionDensity.compact,
-              ),
-            ),
-            IconButton(
-              tooltip: '问 AI',
-              onPressed: () => context.push(
-                '/ai/chat?wordId=${Uri.encodeComponent(item.id)}',
-              ),
-              icon: const Icon(Icons.forum_outlined, size: 18),
-            ),
-          ],
+          ),
+        ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: WordContentPanel(wordKey: item.wordKey, word: item.word),
+          ),
+      ],
+    );
+  }
+}
+
+/// 行尾展开按钮：只控制内容面板，不触发编辑。
+class _ExpandButton extends StatelessWidget {
+  const _ExpandButton({required this.expanded, required this.onTap});
+
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: expanded ? '收起例句/词组/词根' : '展开例句/词组/词根',
+      child: InkResponse(
+        onTap: onTap,
+        radius: 18,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(
+            expanded ? Icons.expand_less : Icons.expand_more,
+            size: 18,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// 词条行喇叭：只朗读，不写任何数据；失败静默。
+class _WordSpeakButton extends ConsumerStatefulWidget {
+  const _WordSpeakButton({required this.word});
+
+  final String word;
+
+  @override
+  ConsumerState<_WordSpeakButton> createState() => _WordSpeakButtonState();
+}
+
+class _WordSpeakButtonState extends ConsumerState<_WordSpeakButton> {
+  bool _speaking = false;
+
+  Future<void> _play() async {
+    if (_speaking) return;
+    setState(() => _speaking = true);
+    try {
+      await ref.read(speechServiceProvider).speak(widget.word);
+    } on Object {
+      // 语音不可用：不影响其它功能，也不弹错误。
+    } finally {
+      if (mounted) setState(() => _speaking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: _speaking ? '正在播放…' : '朗读',
+      visualDensity: VisualDensity.compact,
+      onPressed: _speaking ? null : _play,
+      icon: _speaking
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.volume_up_outlined, size: 18),
     );
   }
 }
@@ -861,7 +988,9 @@ class _UnitWordListState extends ConsumerState<_UnitWordList> {
     if (_loading || !_hasMore) return;
     setState(() => _loading = true);
     try {
-      final page = await ref.read(wordItemRepositoryProvider).pageByUnit(
+      final page = await ref
+          .read(wordItemRepositoryProvider)
+          .pageByUnit(
             widget.bookId,
             unitIndex: widget.unit.unitIndex,
             limit: _pageSize,
@@ -942,9 +1071,7 @@ class _UnitWordListState extends ConsumerState<_UnitWordList> {
           ),
         );
       }
-      rows.add(
-        _WordTile(item: item, onTap: () => widget.onEdit(item)),
-      );
+      rows.add(_WordTile(item: item, onTap: () => widget.onEdit(item)));
     }
     if (_hasMore) {
       rows.add(

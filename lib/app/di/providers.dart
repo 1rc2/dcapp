@@ -3,6 +3,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/clock.dart';
 import '../../core/ids.dart';
+import '../../data/content/sqlite_word_content_repository.dart';
 import '../../data/db/app_database.dart';
 import '../../data/dict/local_dictionary_repository.dart';
 import '../../data/export/file_word_export_service.dart';
@@ -15,17 +16,22 @@ import '../../data/repositories/review_commit_service.dart';
 import '../../data/repositories/review_repository_sqlite.dart';
 import '../../data/repositories/settings_repository_sqlite.dart';
 import '../../data/repositories/study_overview_repository_sqlite.dart';
+import '../../data/repositories/test_record_repository_sqlite.dart';
+import '../../data/repositories/vocab_test_repository_sqlite.dart';
 import '../../data/repositories/word_book_repository_sqlite.dart';
 import '../../data/repositories/word_item_repository_sqlite.dart';
 import '../../data/search/sqlite_search_repository.dart';
 import '../../domain/import/import_ports.dart';
 import '../../domain/library/official_library.dart';
+import '../../domain/content/word_content.dart';
 import '../../domain/repositories/export_port.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../domain/repositories/study_overview.dart';
 import '../../domain/search/search.dart';
 import '../../domain/settings/learning_preferences.dart';
 import '../../domain/study/review_committer.dart';
+import '../../domain/study/test_records.dart';
+import '../../domain/study/vocab_estimate.dart';
 import '../../platform/secure/key_store.dart';
 import '../../platform/tts/speech_service.dart';
 
@@ -113,8 +119,46 @@ final learningPreferencesProvider =
   return ref.watch(learningPreferencesRepositoryProvider).load();
 });
 
+/// 0.13 内容线：例句 / 词组 / 词根。首次查询时从 asset 幂等铺库。
+final wordContentRepositoryProvider = Provider<WordContentRepository>((ref) {
+  return SqliteWordContentRepository(database: ref.watch(appDatabaseProvider));
+});
+
 final bookWordIndexProvider = Provider<BookWordIndexPort>((ref) {
   return SqliteBookWordIndex(ref.watch(appDatabaseProvider));
+});
+
+/// 0.14 测试局记录：独立表，与日常学习流水完全分离。
+final testRecordRepositoryProvider = Provider<TestRecordRepository>((ref) {
+  return SqliteTestRecordRepository(
+    database: ref.watch(appDatabaseProvider),
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final testHistoryProvider =
+    FutureProvider.autoDispose<List<TestSessionRecord>>((ref) {
+  return ref.watch(testRecordRepositoryProvider).history(limit: 20);
+});
+
+/// 0.14 词汇量快速测评：只读内置词库，结果只写 vocab_test。
+final vocabTestRepositoryProvider = FutureProvider<VocabTestRepository>((
+  ref,
+) async {
+  final dictionary = await ref.watch(dictionaryRepositoryProvider.future);
+  return SqliteVocabTestRepository(
+    database: ref.watch(appDatabaseProvider),
+    dictionary: dictionary,
+    ids: ref.watch(idGeneratorProvider),
+    clock: ref.watch(clockProvider),
+  );
+});
+
+final vocabHistoryProvider =
+    FutureProvider.autoDispose<List<VocabTestRecord>>((ref) async {
+  final repository = await ref.watch(vocabTestRepositoryProvider.future);
+  return repository.history();
 });
 
 final importCommitServiceProvider = Provider<ImportCommitService>((ref) {

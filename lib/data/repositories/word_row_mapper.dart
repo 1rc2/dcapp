@@ -11,7 +11,7 @@ class WordRowMapper {
       'section_index, section_title, phonetic, extend, note, status, '
       'ease_factor, interval_days, repetitions, lapses, next_review_at, last_review_at, '
       'ai_mastery_score, ai_mastery_level, ai_mastery_at, user_marked_level, '
-      'last_review_correct, wrong_at, import_session_id, created_at, updated_at, deleted_at';
+      'last_review_correct, wrong_at, import_session_id, cut_at, created_at, updated_at, deleted_at';
 
   static const String definitionColumns =
       'id, word_item_id, text, source, position, created_at, updated_at, deleted_at';
@@ -49,6 +49,7 @@ class WordRowMapper {
       lastReviewCorrect: _boolOrNull(row['last_review_correct']),
       wrongAt: _time(row['wrong_at']),
       importSessionId: row['import_session_id'] as String?,
+      cutAt: _time(row['cut_at']),
       definitions: definitions,
       createdAt: _time(row['created_at']) ?? DateTime.fromMillisecondsSinceEpoch(0),
       updatedAt: _time(row['updated_at']) ?? DateTime.fromMillisecondsSinceEpoch(0),

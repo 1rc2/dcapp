@@ -117,6 +117,7 @@ class WordItem {
     this.lastReviewCorrect,
     this.wrongAt,
     this.importSessionId,
+    this.cutAt,
     this.definitions = const [],
     required this.createdAt,
     required this.updatedAt,
@@ -160,6 +161,11 @@ class WordItem {
   final DateTime? wrongAt;
 
   final String? importSessionId;
+
+  /// 0.12 斩词时间：非空表示「斩掉（不再出现）」。
+  /// 只影响新词 / 复习 / 错词队列，不删词条、不改任何历史与调度字段。
+  final DateTime? cutAt;
+
   final List<WordDefinition> definitions;
 
   final DateTime createdAt;
@@ -167,6 +173,8 @@ class WordItem {
   final DateTime? deletedAt;
 
   bool get isDeleted => deletedAt != null;
+
+  bool get isCut => cutAt != null;
 
   bool get hasUserDefinition =>
       definitions.any((d) => d.source == DefinitionSource.userImport && d.deletedAt == null);
@@ -208,6 +216,8 @@ class WordItem {
     bool? lastReviewCorrect,
     DateTime? wrongAt,
     bool clearWrongAt = false,
+    DateTime? cutAt,
+    bool clearCutAt = false,
     List<WordDefinition>? definitions,
     DateTime? updatedAt,
   }) {
@@ -232,6 +242,7 @@ class WordItem {
       lastReviewCorrect: lastReviewCorrect ?? this.lastReviewCorrect,
       wrongAt: clearWrongAt ? null : (wrongAt ?? this.wrongAt),
       importSessionId: importSessionId,
+      cutAt: clearCutAt ? null : (cutAt ?? this.cutAt),
       definitions: definitions ?? this.definitions,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,

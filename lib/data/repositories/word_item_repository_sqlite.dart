@@ -170,6 +170,7 @@ class SqliteWordItemRepository implements WordItemRepository {
     final rows = await db.rawQuery(
       '''SELECT ${WordRowMapper.itemColumns} FROM word_item
          WHERE word_book_id = ? AND deleted_at IS NULL
+           AND cut_at IS NULL
            AND status <> 'suspended'
            AND next_review_at IS NOT NULL AND next_review_at <= ?
          ORDER BY CASE WHEN last_review_correct = 0 THEN 0 ELSE 1 END,
@@ -186,6 +187,7 @@ class SqliteWordItemRepository implements WordItemRepository {
     final rows = await db.rawQuery(
       '''SELECT ${WordRowMapper.itemColumns} FROM word_item
          WHERE word_book_id = ? AND deleted_at IS NULL AND status = 'new'
+           AND cut_at IS NULL
          ORDER BY position ASC, created_at ASC, word_key ASC
          LIMIT ?''',
       [bookId, limit],
@@ -200,11 +202,131 @@ class SqliteWordItemRepository implements WordItemRepository {
     final rows = await db.rawQuery(
       '''SELECT ${WordRowMapper.itemColumns} FROM word_item
          WHERE last_review_correct = 0 AND word_book_id = ? AND deleted_at IS NULL
+           AND cut_at IS NULL
          ORDER BY wrong_at DESC
          LIMIT ?''',
       [bookId, limit],
     );
     return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<void> setCut(String wordItemId, {required bool cut}) async {
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    final affected = await db.update(
+      'word_item',
+      {
+        'cut_at': cut ? now : null,
+        'updated_at': now,
+      },
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [wordItemId],
+    );
+    if (affected == 0) {
+      throw const ValidationFailure('单词不存在或已删除。');
+    }
+  }
+
+  @override
+  Future<List<WordItem>> cutWords(
+    String bookId, {
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item
+         WHERE word_book_id = ? AND deleted_at IS NULL AND cut_at IS NOT NULL
+         ORDER BY cut_at DESC
+         LIMIT ? OFFSET ?''',
+      [bookId, limit, offset],
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<List<WordItem>> sampleForTest(
+    String bookId, {
+    required int limit,
+  }) async {
+    final db = await _database.database;
+    // 整本书随机抽（含已学词），只排除斩词与没有释义的词：
+    // 测试局不关心学习进度，但无释义词出不了选择题。
+    final rows = await db.rawQuery(
+      '''SELECT ${WordRowMapper.itemColumns} FROM word_item i
+         WHERE i.word_book_id = ? AND i.deleted_at IS NULL AND i.cut_at IS NULL
+           AND EXISTS (SELECT 1 FROM word_definition d
+                       WHERE d.word_item_id = i.id AND d.deleted_at IS NULL)
+         ORDER BY RANDOM()
+         LIMIT ?''',
+      [bookId, limit],
+    );
+    return _attachDefinitions(db, rows);
+  }
+
+  @override
+  Future<void> markWrongForRetry(String wordItemId) async {
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    // 测试局「加入错词重练」：只写错词本口径（last_review_correct / wrong_at）。
+    // 故意不碰 ease_factor / interval_days / repetitions / next_review_at。
+    final affected = await db.update(
+      'word_item',
+      {
+        'last_review_correct': 0,
+        'wrong_at': now,
+        'updated_at': now,
+      },
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [wordItemId],
+    );
+    if (affected == 0) {
+      throw const ValidationFailure('单词不存在或已删除。');
+    }
+  }
+
+  @override
+  Future<int> cutCount(String bookId) async {
+    final db = await _database.database;
+    final rows = await db.rawQuery(
+      '''SELECT COUNT(*) AS c FROM word_item
+         WHERE word_book_id = ? AND deleted_at IS NULL AND cut_at IS NOT NULL''',
+      [bookId],
+    );
+    return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<void> dismissWrongWord(String wordItemId) async {
+    final db = await _database.database;
+    final now = _clock.now().millisecondsSinceEpoch;
+    // 只清「最近答错」标记：调度、间隔、历史流水都不动。
+    // 之后再次答错时 commit 会重新写 0 + wrong_at，自动回流错词本。
+    final affected = await db.update(
+      'word_item',
+      {
+        'last_review_correct': 1,
+        'wrong_at': null,
+        'updated_at': now,
+      },
+      where: '''
+        id = ? AND deleted_at IS NULL
+        AND last_review_correct = 0
+      ''',
+      whereArgs: [wordItemId],
+    );
+    if (affected == 0) {
+      // 已经不在错词本里也算成功（幂等），只有词条不存在才报错。
+      final rows = await db.query(
+        'word_item',
+        columns: ['id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [wordItemId],
+        limit: 1,
+      );
+      if (rows.isEmpty) throw const ValidationFailure('单词不存在或已删除。');
+    }
   }
 
   @override

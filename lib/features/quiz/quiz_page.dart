@@ -11,15 +11,24 @@ import '../../domain/study/question_policy.dart';
 import '../../domain/study/study_session.dart';
 import '../common/source_tag.dart';
 import '../common/status_views.dart';
+import '../common/word_content_panel.dart';
 import 'quiz_controller.dart';
 import 'quiz_models.dart';
 
 /// P11 刷题：全屏、无 Tab；一题只判定一次，答错即揭晓，不提供重试。
 class QuizPage extends ConsumerStatefulWidget {
-  const QuizPage({super.key, required this.bookId, this.mode = QuizMode.today});
+  const QuizPage({
+    super.key,
+    required this.bookId,
+    this.mode = QuizMode.today,
+    this.wrongBookIds = const [],
+  });
 
   final String bookId;
   final QuizMode mode;
+
+  /// 0.12 错词本「重练全部」：跨书取错词；为空时只看 [bookId]。
+  final List<String> wrongBookIds;
 
   @override
   ConsumerState<QuizPage> createState() => _QuizPageState();
@@ -39,6 +48,7 @@ class _QuizPageState extends ConsumerState<QuizPage>
       ref: ref,
       bookId: widget.bookId,
       mode: widget.mode,
+      wrongBookIds: widget.wrongBookIds,
     );
     _controller.addListener(_onChanged);
     unawaited(_controller.load());
@@ -197,12 +207,28 @@ class _QuizPageState extends ConsumerState<QuizPage>
     }
     if (controller.phase == QuizPhase.error) {
       final message = controller.errorMessage ?? '题目生成失败。';
+      // 今日新词配额用完时，唯一入口是计划页（不允许在别处临时加词）。
+      if (controller.limitReached) {
+        return EmptyState(
+          icon: Icons.today_outlined,
+          title: '今日新词已学完',
+          message: message,
+          primaryLabel: '去计划页调整',
+          onPrimary: () => context.go('/plan'),
+          secondaryLabel: '返回词书',
+          onSecondary: () => context.go('/books/${widget.bookId}'),
+        );
+      }
       return EmptyState(
         icon: Icons.quiz_outlined,
         title: '暂时没法出题',
         message: message,
-        primaryLabel: message.contains('释义') ? '去补释义' : '去追加单词',
-        onPrimary: () => context.go('/books/${widget.bookId}?filter=missing'),
+        primaryLabel: message.contains('释义') ? '去补释义' : '返回词书',
+        onPrimary: () => context.go(
+          message.contains('释义')
+              ? '/books/${widget.bookId}?filter=missing'
+              : '/books/${widget.bookId}',
+        ),
         secondaryLabel: '返回计划',
         onSecondary: () => context.go('/plan'),
       );
@@ -260,6 +286,20 @@ class _QuizPageState extends ConsumerState<QuizPage>
             message: controller.truncationNotice!,
             severity: NoticeSeverity.info,
           ),
+        if (controller.deferNotice != null)
+          NoticeBar(
+            key: const ValueKey('defer-notice'),
+            message: controller.deferNotice!,
+            severity: NoticeSeverity.info,
+            actionLabel: '去计划页',
+            onAction: () => context.go('/plan'),
+          ),
+        if (controller.cutNotice != null)
+          NoticeBar(
+            key: const ValueKey('cut-notice'),
+            message: controller.cutNotice!,
+            severity: NoticeSeverity.info,
+          ),
         const SizedBox(height: 24),
         Container(
           width: double.infinity,
@@ -270,6 +310,16 @@ class _QuizPageState extends ConsumerState<QuizPage>
           ),
           child: _QuestionContent(controller: controller),
         ),
+        // 0.12 提示阶梯：答错 1 次给首字母/释义片段，第 3 次是最后一次机会。
+        if (controller.hintText != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: NoticeBar(
+              key: const ValueKey('hint-ladder'),
+              message: controller.hintText!,
+              severity: NoticeSeverity.info,
+            ),
+          ),
         const SizedBox(height: 20),
         if (controller.isJudge)
           _JudgeButtons(controller: controller)
@@ -313,6 +363,16 @@ class _QuizPageState extends ConsumerState<QuizPage>
         if (showFeedback) ...[
           const SizedBox(height: 12),
           _FeedbackPanel(controller: controller),
+          if (controller.canCutCurrent && !controller.currentWordCut)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('cut-current-word'),
+                onPressed: () => unawaited(controller.cutCurrentWord()),
+                icon: const Icon(Icons.content_cut, size: 18),
+                label: const Text('斩掉这个词（不再出现）'),
+              ),
+            ),
           const SizedBox(height: 8),
           TextButton(
             onPressed: () => unawaited(controller.advance()),
@@ -345,6 +405,31 @@ class _QuizPageState extends ConsumerState<QuizPage>
 
 enum _OptionState { idle, correct, wrong, disabled }
 
+/// 题面喇叭：播放中显示进度，语音不可用时自动隐藏。
+class _SpeakButton extends StatelessWidget {
+  const _SpeakButton({required this.controller});
+
+  final QuizController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!controller.speechAvailable) return const SizedBox.shrink();
+    final speaking = controller.speaking;
+    return IconButton(
+      tooltip: speaking ? '正在播放…' : '重播发音',
+      visualDensity: VisualDensity.compact,
+      onPressed: speaking ? null : () => unawaited(controller.replay()),
+      icon: speaking
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.volume_up_outlined, size: 22),
+    );
+  }
+}
+
 class _QuestionContent extends StatelessWidget {
   const _QuestionContent({required this.controller});
 
@@ -359,9 +444,17 @@ class _QuestionContent extends StatelessWidget {
       return Column(
         children: [
           IconButton.filledTonal(
-            onPressed: controller.replay,
+            onPressed:
+                controller.speaking ? null : () => unawaited(controller.replay()),
             iconSize: 36,
-            icon: const Icon(Icons.volume_up),
+            icon: controller.speaking
+                ? const SizedBox(
+                    width: 26,
+                    height: 26,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  )
+                : const Icon(Icons.volume_up),
+            tooltip: controller.speaking ? '正在播放…' : '重播发音',
           ),
           const SizedBox(height: 8),
           if (card.item.phonetic != null)
@@ -381,9 +474,17 @@ class _QuestionContent extends StatelessWidget {
       return Column(
         children: [
           IconButton.filledTonal(
-            onPressed: controller.replay,
+            onPressed:
+                controller.speaking ? null : () => unawaited(controller.replay()),
             iconSize: 36,
-            icon: const Icon(Icons.volume_up),
+            icon: controller.speaking
+                ? const SizedBox(
+                    width: 26,
+                    height: 26,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  )
+                : const Icon(Icons.volume_up),
+            tooltip: controller.speaking ? '正在播放…' : '重播发音',
           ),
           const SizedBox(height: 8),
           Text(
@@ -418,18 +519,26 @@ class _QuestionContent extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            controller.spellingHintShown
-                ? '看释义拼出单词 · 首字母 '
-                    '${word.isEmpty ? '' : word.substring(0, 1)} · '
-                    '${word.length} 个字母（这题最高记为「模糊」）'
-                : '看释义拼出单词',
-            style: TextStyle(
-              fontSize: 12,
-              color: controller.spellingHintShown
-                  ? scheme.primary
-                  : scheme.onSurfaceVariant,
-            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  controller.spellingHintShown
+                      ? '看释义拼出单词 · 首字母 '
+                          '${word.isEmpty ? '' : word.substring(0, 1)} · '
+                          '${word.length} 个字母（这题最高记为「模糊」）'
+                      : '看释义拼出单词',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: controller.spellingHintShown
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              _SpeakButton(controller: controller),
+            ],
           ),
         ],
       );
@@ -440,10 +549,16 @@ class _QuestionContent extends StatelessWidget {
           '';
       return Column(
         children: [
-          Text(
-            card.item.word,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                card.item.word,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700),
+              ),
+              _SpeakButton(controller: controller),
+            ],
           ),
           if (card.item.phonetic != null) ...[
             const SizedBox(height: 4),
@@ -499,10 +614,16 @@ class _QuestionContent extends StatelessWidget {
     }
     return Column(
       children: [
-        Text(
-          card.item.word,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w700),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              card.item.word,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w700),
+            ),
+            _SpeakButton(controller: controller),
+          ],
         ),
         if (card.item.phonetic != null) ...[
           const SizedBox(height: 6),
@@ -811,6 +932,14 @@ class _FeedbackPanel extends StatelessWidget {
               style: const TextStyle(fontSize: 12),
             ),
           ],
+          // 0.13：只在作答后的反馈里出 1 条例句；作答前绝不出现。
+          if (card != null)
+            WordContentPanel(
+              wordKey: card.item.wordKey,
+              word: card.item.word,
+              showAllWhenPrefsMissing: true,
+              examplesOnly: true,
+            ),
           if (!settles && correct) ...[
             const SizedBox(height: 4),
             const Text(

@@ -3,6 +3,8 @@ library;
 
 import '../entities/word_book.dart';
 import '../entities/word_item.dart';
+import '../study/test_records.dart';
+import '../study/vocab_estimate.dart';
 
 abstract interface class WordBookRepository {
   Future<List<WordBook>> listBooks({bool includeDeleted = false});
@@ -72,6 +74,32 @@ abstract interface class WordItemRepository {
   /// 错词归集：最近一次作答错误且尚未答对的词，按答错时间倒序。
   /// P0 只用于队列内次日重练与调试入口，独立页面在 P1。
   Future<List<WordItem>> wrongWords(String bookId, {int limit = 100});
+
+  /// 0.12 斩词：把词标为「斩掉（不再出现）」/ 撤销。
+  /// 只写 cut_at，不删词条、不改任何调度与历史字段。
+  Future<void> setCut(String wordItemId, {required bool cut});
+
+  /// 已斩列表：按斩词时间倒序，供「已斩」页撤销。
+  Future<List<WordItem>> cutWords(
+    String bookId, {
+    int limit = 200,
+    int offset = 0,
+  });
+  Future<int> cutCount(String bookId);
+
+  /// 0.12 手动移出错词本：只清「最近答错」标记，不改调度；
+  /// 之后再次答错会照常重新进入错词本。
+  Future<void> dismissWrongWord(String wordItemId);
+
+  /// 0.14 测试局抽词：从整本词书随机抽（含已学词），排除斩词与无释义词。
+  /// 只读，不写任何调度字段。
+  Future<List<WordItem>> sampleForTest(String bookId, {required int limit});
+
+  /// 0.14 测试局结果页「把这些词加入错词重练」：只有用户点按钮才调用。
+  ///
+  /// 只写 `last_review_correct = 0` + `wrong_at`（错词本口径），
+  /// 不改 ease / interval / repetitions / next_review_at 等 SM-2 字段。
+  Future<void> markWrongForRetry(String wordItemId);
 
   Future<void> updateDefinition({
     required String wordItemId,
@@ -171,4 +199,33 @@ abstract interface class SettingsRepository {
   Future<void> write(String key, String value);
   Future<int> readInt(String key, {required int fallback});
   Future<bool> readBool(String key, {required bool fallback});
+}
+
+/// 0.14 测试局记录：单独存表，与日常学习流水完全分离。
+abstract interface class TestRecordRepository {
+  /// 一局结束时一次性落库（会话 + 全部作答，一个事务）。
+  Future<TestSessionRecord> saveSession({
+    required String? bookId,
+    required String bookName,
+    required DateTime startedAt,
+    required DateTime finishedAt,
+    required List<TestAnswerDraft> answers,
+  });
+
+  /// 历史成绩：按完成时间倒序。
+  Future<List<TestSessionRecord>> history({int limit = 20});
+
+  Future<List<TestAnswerRecord>> answersFor(String sessionId);
+}
+
+/// 0.14 词汇量快速测评：从内置词库按词频档抽样，结果只存自己的表。
+abstract interface class VocabTestRepository {
+  /// 每档抽 [perBand] 个词，并返回每档词库总词数。
+  Future<VocabSampleSet> sample({int perBand = 5});
+
+  /// 最近几次测评（默认 5 次）。
+  Future<List<VocabTestRecord>> history({int limit = 5});
+
+  /// 保存一次测评，并只保留最近 5 次。
+  Future<void> save(VocabTestRecord record);
 }

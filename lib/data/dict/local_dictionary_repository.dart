@@ -193,6 +193,34 @@ class LocalDictionaryRepository implements LocalDictionaryPort {
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }
 
+  /// 0.14 词汇量测评：某个词频档里的词条总数。
+  Future<int> countByFreqRange(int minRank, int maxRank) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM entry WHERE freq_rank BETWEEN ? AND ?',
+      [minRank, maxRank],
+    );
+    return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  /// 0.14 词汇量测评：某个词频档内随机抽 [limit] 个词。
+  Future<List<DictionaryEntry>> sampleByFreqRange(
+    int minRank,
+    int maxRank, {
+    int limit = 5,
+  }) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+      '''SELECT word_key, word, word_norm, phonetic, defs_json, freq_rank
+         FROM entry
+         WHERE freq_rank BETWEEN ? AND ?
+         ORDER BY RANDOM()
+         LIMIT ?''',
+      [minRank, maxRank, limit],
+    );
+    return rows.map(_entryFromRow).toList(growable: false);
+  }
+
   /// 词库元信息（版本、许可、构建时间）。
   Future<DictionaryMeta?> meta() async {
     final db = await _db;

@@ -197,6 +197,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/settings/learning'),
               ),
+              // 0.14：词汇量快速测评独立入口（不依赖词书，也不写学习数据）。
+              ListTile(
+                title: const Text('词汇量快速测评'),
+                subtitle: const Text('按词频抽 30 词自我评估，给出估算区间；不影响学习进度。'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/vocab'),
+              ),
               const Divider(height: 24),
               const _SectionTitle('AI 工具'),
               const _AiToolsSlot(),
@@ -280,6 +287,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     'ECDICT 开源词库（MIT）· 内置 6 本官方词书\n'
                     '版本 ${info.meta?.dictVersion ?? 'v2'} · ${info.wordCount} 词\n'
                     '${info.meta?.notice ?? '词库只含单词、音标、中文释义，不含例句与音频。'}',
+                  ),
+                ),
+              ),
+              ListTile(
+                title: const Text('内容数据来源'),
+                subtitle: const Text('例句 Tatoeba（CC BY 2.0 FR）· 词组 ECDICT（MIT）· 词根自建'),
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('内容数据来源与许可'),
+                    content: const SingleChildScrollView(
+                      child: Text(
+                        '例句：Tatoeba（https://tatoeba.org），'
+                        '按 CC BY 2.0 FR 使用；数据取自 ManyThings 的中英对照校对子集，'
+                        '每条例句都带句子链接与许可，未使用 Wiktionary、OpenSubtitles 或 TED 字幕。\n\n'
+                        '词组：ECDICT（https://github.com/skywind3000/ECDICT），MIT License，'
+                        '只取多词条目的词形与中文释义，按词头归到单词下。\n\n'
+                        '词根：自建高频词根表（278 条），释义、说明与示例词均为本项目整理，'
+                        '不引用许可不明的第三方词根库。\n\n'
+                        '三张内容表只做展示，不参与复习调度、统计或 AI 计量；'
+                        '关闭展示开关不会删除任何数据。',
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('知道了'),
+                      ),
+                    ],
                   ),
                 ),
               ),

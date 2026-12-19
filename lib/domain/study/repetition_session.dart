@@ -13,6 +13,7 @@ class RepetitionSettings {
     this.reviewRepetitions = 2,
     this.minGap = 3,
     this.dailyAppearanceCap = 5,
+    this.maxAttemptsPerWord = 3,
     this.maxQuestions = 400,
   });
 
@@ -24,6 +25,9 @@ class RepetitionSettings {
 
   /// 每词每日出现上限（含回炉）。
   final int dailyAppearanceCap;
+
+  /// 0.12：每词每局最多尝试次数（答错重排队后不再无限循环）。
+  final int maxAttemptsPerWord;
 
   /// 单局硬上限。
   final int maxQuestions;
@@ -86,8 +90,39 @@ class RepetitionSession {
   List<StudyCard> get cards => List.unmodifiable(_queue);
   int get totalQuestions => _queue.length;
   int get answeredQuestions => _answeredCards.length;
-  int get totalWords => _runs.length;
-  int get settledWords => _runs.values.where((run) => run.settled).length;
+  int get totalWords => _runs.values.where((run) => !run.dropped).length;
+  int get settledWords =>
+      _runs.values.where((run) => run.settled && !run.dropped).length;
+
+  /// 这个词本局已经尝试过几次（0.12 提示阶梯用）。
+  int attemptsFor(String itemId) => _runs[itemId]?.attempts ?? 0;
+
+  /// 0.12 提示等级：错 1 次 = 1（首字母/释义片段），错 2 次 = 2（最后一次机会）。
+  int hintLevelFor(String itemId) {
+    final wrong = _runs[itemId]?.wrongCount ?? 0;
+    return wrong > 2 ? 2 : wrong;
+  }
+
+  /// 当前这次作答后该词是否会结算（含「已到第 3 次」的强制结算）。
+  bool willSettleAfterCurrent(String itemId) {
+    final run = _runs[itemId];
+    if (run == null || run.settled) return false;
+    if (run.attempts + 1 >= settings.maxAttemptsPerWord) return true;
+    return !hasRemainingSlotsAfterCurrent(itemId);
+  }
+
+  /// 0.12 斩词：把该词在本局剩下的所有出现都拿掉，且不写调度。
+  ///
+  /// 只影响本局队列；词条、释义与历史记录都保留（仓储只写 cut_at）。
+  void dropWord(String itemId) {
+    for (var i = _queue.length - 1; i >= _cursor; i--) {
+      if (_queue[i].item.id == itemId) _queue.removeAt(i);
+    }
+    final run = _runs[itemId];
+    if (run == null) return;
+    run.dropped = true;
+    run.settled = true;
+  }
 
   StudyCard? get current => _cursor >= _queue.length ? null : _queue[_cursor];
   bool get isFinished => current == null;
@@ -128,15 +163,23 @@ class RepetitionSession {
         ? effective
         : AnswerRating.worst([run.worst!, effective]);
     run.answered++;
+    run.attempts++;
+    if (effective == AnswerRating.forgot) run.wrongCount++;
     _answeredCards.add(card);
     _cursor++;
 
-    if (effective == AnswerRating.forgot) {
+    // 0.12：每词每局最多 3 次。答错先尝试把同词排到队尾（优先用剩余阶梯，
+    // 没有阶梯就补 1 张回炉卡）；到第 3 次仍未答对才结束该词并结算「忘记」。
+    final exhausted = run.attempts >= settings.maxAttemptsPerWord;
+    if (effective == AnswerRating.forgot && !exhausted) {
       _insertReplay(card, slotIndex, run);
     }
-
-    final settled = !hasRemainingSlots(card.item.id) && !run.settled;
-    if (settled) run.settled = true;
+    final settled = !run.settled &&
+        (exhausted || !hasRemainingSlots(card.item.id));
+    if (settled) {
+      run.settled = true;
+      if (exhausted) _dropRemainingSlots(card.item.id);
+    }
     final q = run.worst!.quality;
     return RepetitionSubmit(
       card: card,
@@ -150,6 +193,7 @@ class RepetitionSession {
 
   /// 答错：下一阶梯提前到「当前题号 + 8」；没有剩余阶梯时最多补 1 张回炉。
   void _insertReplay(StudyCard answered, int slotIndex, _WordRun run) {
+    if (run.attempts >= settings.maxAttemptsPerWord) return;
     final nextIndex = _firstRemainingIndexAfter(answered.item.id);
     final insertAt = math.min(_queue.length, slotIndex + 8);
     if (nextIndex != null) {
@@ -174,6 +218,13 @@ class RepetitionSession {
     );
   }
 
+  /// 到第 3 次仍未答对：把该词剩下的出现全部移除，立即按最差档结算。
+  void _dropRemainingSlots(String itemId) {
+    for (var i = _queue.length - 1; i >= _cursor; i--) {
+      if (_queue[i].item.id == itemId) _queue.removeAt(i);
+    }
+  }
+
   int? _firstRemainingIndexAfter(String itemId) {
     for (var i = _cursor; i < _queue.length; i++) {
       if (_queue[i].item.id == itemId) return i;
@@ -193,9 +244,16 @@ class RepetitionSession {
 
 class _WordRun {
   int answered = 0;
+
+  /// 0.12：本局尝试次数与答错次数（提示阶梯依据）。
+  int attempts = 0;
+  int wrongCount = 0;
   AnswerRating? worst;
   bool replayUsed = false;
   bool settled = false;
+
+  /// 被斩词从本局移除：不算结算，也不写调度。
+  bool dropped = false;
 }
 
 /// 按「阶梯 + 最小间隔」生成一局的题卡。

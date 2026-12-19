@@ -20,7 +20,7 @@ class SqliteWordBookRepository implements WordBookRepository {
   final Clock _clock;
 
   static const String _columns =
-      'id, name, description, source_book_id, daily_new_limit, daily_review_limit, '
+      'id, name, description, source_book_id, edition, daily_new_limit, daily_review_limit, '
       'sort_order, state, created_at, updated_at, deleted_at';
 
   @override
@@ -189,6 +189,7 @@ class SqliteWordBookRepository implements WordBookRepository {
       name: row['name'] as String,
       description: row['description'] as String?,
       sourceBookId: row['source_book_id'] as String?,
+      edition: row['edition'] as String? ?? 'full',
       dailyNewLimit: (row['daily_new_limit'] as num?)?.toInt() ?? 20,
       dailyReviewLimit: (row['daily_review_limit'] as num?)?.toInt() ?? 60,
       sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,

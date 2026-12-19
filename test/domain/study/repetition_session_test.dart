@@ -323,7 +323,7 @@ void main() {
       expect(run.quality['w0'], 2);
     });
 
-    test('最后一次答错补 1 张回炉，回炉再错不再插入并结算 q=2（AC-834）', () {
+    test('0.12 每词最多 3 次：最后一次答错立即结算，不再补第 4 张（AC-834）', () {
       final session = RepetitionSession(
         buildRepetitionQueue(
           newWords: makeWords(6),
@@ -336,8 +336,8 @@ void main() {
         wrongAt: (id, occurrence) =>
             id == 'w0' && (occurrence == 1 || occurrence == 2),
       );
-      // 3 次阶梯 + 1 次回炉 = 4 次，不会无限循环。
-      expect(run.ids.where((id) => id == 'w0'), hasLength(4));
+      // 3 次封顶：不会再补回炉卡，也不会无限循环。
+      expect(run.ids.where((id) => id == 'w0'), hasLength(3));
       expect(run.settledCount['w0'], 1);
       expect(run.quality['w0'], 2);
     });

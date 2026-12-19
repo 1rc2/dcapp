@@ -21,6 +21,7 @@ class WordBook {
     required this.name,
     this.description,
     this.sourceBookId,
+    this.edition = 'full',
     this.dailyNewLimit = 20,
     this.dailyReviewLimit = 60,
     this.sortOrder = 0,
@@ -37,6 +38,10 @@ class WordBook {
 
   /// 官方词书模板 id（dict 资产里的 official_book.id）；NULL 表示用户自建/导入。
   final String? sourceBookId;
+
+  /// 0.12 官方词书分层：`full` 完整版 / `core` 核心版。
+  /// 两版各自是一本独立 user_book，进度、错词、统计完全独立。
+  final String edition;
 
   final int dailyNewLimit;
 
@@ -57,12 +62,15 @@ class WordBook {
   /// 官方词书加入计划后只读：不能改名、不能删词、不能追加导入。
   bool get isOfficial => sourceBookId != null;
 
+  bool get isCoreEdition => edition == 'core';
+
   bool get isRemoved => state == BookState.removed;
 
   WordBook copyWith({
     String? name,
     String? description,
     String? sourceBookId,
+    String? edition,
     int? dailyNewLimit,
     int? dailyReviewLimit,
     int? sortOrder,
@@ -75,6 +83,7 @@ class WordBook {
       name: name ?? this.name,
       description: description ?? this.description,
       sourceBookId: sourceBookId ?? this.sourceBookId,
+      edition: edition ?? this.edition,
       dailyNewLimit: dailyNewLimit ?? this.dailyNewLimit,
       dailyReviewLimit: dailyReviewLimit ?? this.dailyReviewLimit,
       sortOrder: sortOrder ?? this.sortOrder,

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../core/study_day.dart';
 import '../../domain/entities/word_book.dart';
@@ -11,6 +12,7 @@ import '../../domain/entities/word_item.dart';
 import '../../domain/settings/learning_preferences.dart';
 import '../../domain/srs/sm2.dart';
 import '../../domain/study/question_policy.dart';
+import '../../domain/study/quiz_plan.dart';
 import '../../domain/study/repetition_session.dart';
 import '../../domain/study/spelling_judge.dart';
 import '../../domain/study/study_session.dart';
@@ -30,11 +32,15 @@ class QuizController extends ChangeNotifier {
     required WidgetRef ref,
     required this.bookId,
     required this.mode,
+    this.wrongBookIds = const [],
   }) : _ref = ref;
 
   final WidgetRef _ref;
   final String bookId;
   final QuizMode mode;
+
+  /// 0.12 错词本「重练全部」：跨多本词书取错词；为空时只看 [bookId]。
+  final List<String> wrongBookIds;
 
   QuizPhase phase = QuizPhase.loading;
   String? errorMessage;
@@ -71,6 +77,26 @@ class QuizController extends ChangeNotifier {
   bool settledThisAnswer = false;
 
   bool speechAvailable = false;
+
+  /// 正在播放发音：UI 用它显示播放状态，重播期间不重复触发。
+  bool speaking = false;
+
+  /// 今日新词配额用完导致无法出题（错误页给「去计划页调整」入口）。
+  bool limitReached = false;
+
+  /// 0.12 斩词后的提示（本局当前词已不再出现）。
+  String? cutNotice;
+
+  /// 0.12 积压默认顺延新词时的提示（不静默改配额）。
+  String? deferNotice;
+
+  /// 本局里被斩掉的词（用于隐藏重复的「斩掉」按钮）。
+  final Set<String> _cutItems = {};
+
+  bool get currentWordCut {
+    final current = displayCard;
+    return current != null && _cutItems.contains(current.item.id);
+  }
 
   List<WordItem> _pool = const [];
   List<WordItem> _newItems = const [];
@@ -153,6 +179,45 @@ class QuizController extends ChangeNotifier {
   /// 拼写题是否展示了提示（展示即算用过，那次最高按模糊计）。
   bool get spellingHintShown => preferences.spellHint && isSpelling;
 
+  /// 0.12 提示阶梯：同一个词本局答错 1 次后出提示，第 3 次是最后一次机会。
+  int get currentHintLevel {
+    final current = card;
+    if (current == null) return 0;
+    return session?.hintLevelFor(current.item.id) ?? 0;
+  }
+
+  bool get hintShown => phase == QuizPhase.question && currentHintLevel > 0;
+
+  /// 第 3 次出现：答错就结束这个词。
+  bool get lastChance => currentHintLevel >= 2;
+
+  /// 提示内容：拼写/选词给首字母，看词选义给释义片段。
+  String? get hintText {
+    if (!hintShown) return null;
+    final current = card;
+    if (current == null) return null;
+    final word = current.item.word;
+    final first = word.isEmpty ? '' : word.substring(0, 1);
+    final suffix = lastChance ? '这是本局最后一次，答错就结束这个词。' : '';
+    return switch (current.type) {
+      QuestionType.spelling || QuestionType.listenSpelling =>
+        '提示：首字母 $first · ${word.length} 个字母。$suffix',
+      QuestionType.wordToDefinition =>
+        '提示：释义开头「${_definitionSnippet(current)}…」。$suffix',
+      _ => '提示：首字母 $first。$suffix',
+    };
+  }
+
+  String _definitionSnippet(StudyCard current) {
+    final text = current.item.primaryDefinition?.text ?? '';
+    final trimmed = text.trim();
+    return trimmed.length <= 4 ? trimmed : trimmed.substring(0, 4);
+  }
+
+  /// 反馈态可以斩掉当前词；斩词只影响队列，不写调度。
+  bool get canCutCurrent =>
+      displayCard != null && phase == QuizPhase.feedback;
+
   /// 答对后是否显示三档按钮（答错只显示「继续」）。
   bool get showRatingChoices =>
       phase == QuizPhase.feedback && _pendingCard != null && _pendingCorrect;
@@ -207,6 +272,7 @@ class QuizController extends ChangeNotifier {
   Future<void> load() async {
     phase = QuizPhase.loading;
     errorMessage = null;
+    limitReached = false;
     _notify();
     try {
       final now = _ref.read(clockProvider).now();
@@ -234,11 +300,24 @@ class QuizController extends ChangeNotifier {
 
       final repository = _ref.read(wordItemRepositoryProvider);
       if (mode == QuizMode.wrong) {
-        final source = await repository.wrongWords(bookId, limit: 30);
+        // 0.12：错词本可跨书重练；单本时沿用原路径。
+        final bookIds = wrongBookIds.isEmpty ? <String>[bookId] : wrongBookIds;
+        final merged = <WordItem>[];
+        for (final id in bookIds) {
+          merged.addAll(await repository.wrongWords(id, limit: 60));
+        }
+        // 按最近答错时间倒序；同一词只在最近那本出现一次（_uniqueWords 再去重）。
+        merged.sort((a, b) {
+          final at = a.wrongAt?.millisecondsSinceEpoch ?? 0;
+          final bt = b.wrongAt?.millisecondsSinceEpoch ?? 0;
+          return bt.compareTo(at);
+        });
+        final source = merged.take(60).toList(growable: false);
         if (source.isEmpty) {
           _fail('今天没有错词需要重练。');
           return;
         }
+        if (bookIds.length > 1) bookName = '错词重练（${bookIds.length} 本）';
         _dueItems = _uniqueWords(_withDefinitions(source));
         _newItems = const [];
       } else {
@@ -250,7 +329,22 @@ class QuizController extends ChangeNotifier {
         _dueBudget = reviewBudget;
         // 「今天只复习」：只影响今日新词配额，次日自动恢复（10 §6.1）。
         final todayOverride = preferences.activeNewOverride(studyDayKey(now));
-        final newQuota = todayOverride ?? overview.newRemaining;
+        // 0.12：积压时默认顺延新词（不静默改配额），计划页与开局同一口径。
+        final summary = await _ref
+            .read(studyOverviewRepositoryProvider)
+            .summary(now: now);
+        final deferredNew = todayOverride == null &&
+            isBacklog(
+              dueToday: summary.dueToday,
+              totalNewLimit: summary.totalNewLimit,
+            );
+        final newQuota = deferredNew
+            ? 0
+            : (todayOverride ?? overview.newRemaining);
+        deferNotice = deferredNew
+            ? '待复习积压，今天默认先排复习、不学新词（配额没改）。'
+                '想学新词可以去计划页点「恢复新词」。'
+            : null;
         final due = _dueBudget == 0
             ? const <WordItem>[]
             : await repository.dueQueue(
@@ -264,14 +358,21 @@ class QuizController extends ChangeNotifier {
         _dueItems = _uniqueWords(_withDefinitions(due));
         _newItems = _uniqueWords(_withDefinitions(newWords));
         if (_dueItems.isEmpty && _newItems.isEmpty) {
+          final newExhausted = overview.newRemaining <= 0 || newQuota <= 0;
+          limitReached = newExhausted &&
+              overview.stats.dueToday == 0 &&
+              !deferredNew;
           _fail(
-            _emptyQueueMessage(
-              dueToday: overview.stats.dueToday,
-              reviewLimit: overview.book.dailyReviewLimit,
-            ),
+            limitReached
+                ? '今日新词已学完，去计划页调整。'
+                : _emptyQueueMessage(
+                    dueToday: overview.stats.dueToday,
+                    reviewLimit: overview.book.dailyReviewLimit,
+                  ),
           );
           return;
         }
+        limitReached = false;
       }
 
       // 按 word_key 去重：防御导入历史残留让同一个词在一局里出两次。
@@ -432,7 +533,7 @@ class QuizController extends ChangeNotifier {
       current: current,
       correct: option == correctOption,
       chosen: option,
-      usedHint: false,
+      usedHint: hintShown,
     );
   }
 
@@ -446,7 +547,7 @@ class QuizController extends ChangeNotifier {
       current: current,
       correct: paired == current.judgePairCorrect,
       chosen: paired ? '配对正确' : '不配对',
-      usedHint: false,
+      usedHint: hintShown,
     );
   }
 
@@ -467,7 +568,7 @@ class QuizController extends ChangeNotifier {
       current: current,
       correct: correct,
       chosen: trimmed,
-      usedHint: spellingHintShown,
+      usedHint: spellingHintShown || hintShown,
     );
   }
 
@@ -495,7 +596,7 @@ class QuizController extends ChangeNotifier {
     _pendingElapsed = elapsed;
     _pendingReviewedAt = now;
     _pendingUsedHint = usedHint;
-    _pendingSettles = !session!.hasRemainingSlotsAfterCurrent(current.item.id);
+    _pendingSettles = session!.willSettleAfterCurrent(current.item.id);
     chosenOption = chosen;
 
     if (correct) {
@@ -610,6 +711,29 @@ class QuizController extends ChangeNotifier {
     }
   }
 
+  /// 0.12 斩词：把当前词标为「斩掉（不再出现）」。
+  ///
+  /// 只写 cut_at 并移除本局剩余出现，不结算、不改任何历史与调度字段。
+  Future<void> cutCurrentWord() async {
+    final current = displayCard ?? card;
+    if (current == null) return;
+    try {
+      await _ref
+          .read(wordItemRepositoryProvider)
+          .setCut(current.item.id, cut: true);
+      session?.dropWord(current.item.id);
+      _cutItems.add(current.item.id);
+      cutNotice = '已斩掉「${current.item.word}」，本局和以后都不会再出现（可在词书详情撤销）。';
+      _ref.invalidate(studySummaryProvider);
+      _ref.invalidate(booksOverviewProvider);
+      _ref.invalidate(bookOverviewProvider(current.item.wordBookId));
+      _notify();
+    } on Object catch (error) {
+      actionError = '斩词失败：$error';
+      _notify();
+    }
+  }
+
   /// 用户点「重试提交」，或在离开本局前兜底重试。
   Future<void> retryCommit() async {
     if (_failedCommit == null) return;
@@ -656,34 +780,40 @@ class QuizController extends ChangeNotifier {
     _speakIfNeeded();
   }
 
-  /// 自动发音：听音题必播一次（不二次播放）；其它题型按「自动发音」偏好。
+  /// 自动发音：听音题必播一次；其它题型按「自动发音」偏好。
   void _speakIfNeeded() {
     final current = card;
     if (current == null || !speechAvailable) return;
     final isListen = current.type == QuestionType.listenToDefinition ||
-        current.type == QuestionType.listenSpelling;
+        current.type == QuestionType.listenSpelling ||
+        current.type == QuestionType.listening;
     if (!isListen) {
       final auto = preferences.autoPron;
       final shouldSpeak =
           auto == AutoPron.all || (auto == AutoPron.newWords && current.isNew);
       if (!shouldSpeak) return;
     }
-    unawaited(_speak(current.item.word));
+    unawaited(replay());
   }
 
-  /// 发音失败（引擎被回收、语音包缺失）只影响听音，不能影响答题流程。
-  Future<void> _speak(String word) async {
-    try {
-      await _ref.read(speechServiceProvider).speak(word);
-    } on Object {
-      // 静默降级：题面本身仍可见，用户可以用「再听一次」重试。
-    }
-  }
-
+  /// 重播当前词发音（题面喇叭 / 反馈态都走这里）。
+  ///
+  /// 只碰语音：不重置答题计时、不参与判分、不写任何调度字段。
+  /// 播放失败不弹错误，按「语音不可用」降级并收起喇叭。
   Future<void> replay() async {
     final current = displayCard ?? card;
-    if (current == null) return;
-    await _speak(current.item.word);
+    if (current == null || !speechAvailable || speaking) return;
+    speaking = true;
+    _notify();
+    try {
+      await _ref.read(speechServiceProvider).speak(current.item.word);
+    } on Object {
+      speechAvailable = false;
+      speechNotice = '语音播放失败，已按「无可用语音」处理，不影响答题。';
+    } finally {
+      speaking = false;
+      _notify();
+    }
   }
 
   QuizResult buildResult() {
@@ -713,6 +843,7 @@ class QuizController extends ChangeNotifier {
       finishedAt: now,
       totalWords: totalWords,
       settledWords: settledWords,
+      wrongBookIds: mode == QuizMode.wrong ? wrongBookIds : const [],
     );
   }
 

@@ -14,6 +14,7 @@ class BookOverview {
     required this.missingDefinitionWords,
     required this.totalReviews,
     required this.correctReviews,
+    this.cutCount = 0,
     this.lastReviewedAt,
   });
 
@@ -35,6 +36,9 @@ class BookOverview {
 
   final int totalReviews;
   final int correctReviews;
+
+  /// 0.12：已斩词数（计入口径，与「已斩」页一致）。
+  final int cutCount;
   final DateTime? lastReviewedAt;
 
   int get newRemaining {

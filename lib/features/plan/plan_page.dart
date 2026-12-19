@@ -48,13 +48,21 @@ class PlanPage extends ConsumerWidget {
           final todayKey = studyDayKey(ref.read(clockProvider).now());
           final newOverride = preferences.activeNewOverride(todayKey);
           final onlyReview = newOverride == 0;
+          // 0.12：积压时默认顺延新词（只排复习），但不改任何配额；
+          // 用户点「恢复新词」才在今天按计划学新词。
+          final backlog = isBacklog(
+            dueToday: data.dueToday,
+            totalNewLimit: data.totalNewLimit,
+          );
+          final deferredNew = backlog && newOverride == null;
+          final effectiveOverride = deferredNew ? 0 : newOverride;
 
           var planNewWords = 0;
           var planReviewWords = 0;
           for (final overview in data.books) {
             final estimate = _estimateForBook(
               overview,
-              newOverride: newOverride,
+              newOverride: effectiveOverride,
             );
             planNewWords += estimate.newWords;
             planReviewWords += estimate.reviewWords;
@@ -64,15 +72,16 @@ class PlanPage extends ConsumerWidget {
             reviewWords: planReviewWords,
           );
           final hasTask = data.books.any((book) => book.hasTodayTask);
-          final firstBook = data.books.firstWhere(
-            (book) => book.hasTodayTask,
-            orElse: () => data.books.first,
-          );
-          // 积压：待复习 > 新词上限 × 3 且 > 60（10 §6.1）。
-          final backlog =
-              data.totalNewLimit > 0 &&
-              data.dueToday > data.totalNewLimit * 3 &&
-              data.dueToday > 60;
+          // 积压顺延新词时，优先从「有待复习」的书开局，避免点进只有新词的书看到空队列。
+          final firstBook = deferredNew
+              ? data.books.firstWhere(
+                  (book) => book.stats.dueToday > 0,
+                  orElse: () => data.books.first,
+                )
+              : data.books.firstWhere(
+                  (book) => book.hasTodayTask,
+                  orElse: () => data.books.first,
+                );
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
@@ -97,7 +106,8 @@ class PlanPage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '待复习 ${data.dueToday} · 新词配额 $planNewWords · 错词 ${data.wrongTotal}',
+                      '待复习 ${data.dueToday} · 今日新词 ${data.totalNewToday} 已学 / '
+                      '$planNewWords 待学 · 错词 ${data.wrongTotal}',
                       style: const TextStyle(fontSize: 13),
                     ),
                     const SizedBox(height: 2),
@@ -131,7 +141,42 @@ class PlanPage extends ConsumerWidget {
                   ],
                 ),
               ),
-              if (backlog)
+              const SizedBox(height: 8),
+              // 0.12 错词本 / 0.14 测试局：与计划页同一口径（未斩 + 最近答错）。
+              Wrap(
+                spacing: 8,
+                children: [
+                  if (data.wrongTotal > 0)
+                    OutlinedButton.icon(
+                      key: const ValueKey('wrong-book-entry'),
+                      onPressed: () => context.push('/wrong'),
+                      icon: const Icon(Icons.fact_check_outlined, size: 18),
+                      label: Text('错词本 ${data.wrongTotal}'),
+                    ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('test-entry'),
+                    onPressed: () => context.push('/test'),
+                    icon: const Icon(Icons.playlist_add_check, size: 18),
+                    label: const Text('测试局'),
+                  ),
+                ],
+              ),
+              if (backlog && deferredNew)
+                NoticeBar(
+                  key: const ValueKey('backlog-deferred'),
+                  message:
+                      '有 ${data.dueToday} 个词等着复习，今天默认先清复习、不学新词'
+                      '（新词配额没有改，随时可以恢复）。',
+                  actionLabel: '恢复新词',
+                  onAction: () => _setTodayNewLimit(
+                    context,
+                    ref,
+                    preferences,
+                    todayKey,
+                    data.totalNewLimit,
+                  ),
+                ),
+              if (backlog && !deferredNew && !onlyReview)
                 NoticeBar(
                   key: const ValueKey('backlog-notice'),
                   message: '有 ${data.dueToday} 个词等着复习，建议今天先清一清（新词可以少学或不学）。',
@@ -175,7 +220,10 @@ class PlanPage extends ConsumerWidget {
                 NoticeBar(message: '今天合计新词超过 80 个。想减一点可以把某本调到 0（只复习不学新词）。'),
               const SizedBox(height: 8),
               for (final overview in data.books) ...[
-                _PlanCard(overview: overview, newOverride: newOverride),
+                _PlanCard(
+                  overview: overview,
+                  newOverride: effectiveOverride,
+                ),
                 const SizedBox(height: 12),
               ],
               ExpansionTile(
@@ -231,6 +279,27 @@ class PlanPage extends ConsumerWidget {
     ref.invalidate(studySummaryProvider);
     if (context.mounted) {
       showToast(context, onlyReview ? '今天是只复习模式，明天自动恢复。' : '已恢复今日新词配额。');
+    }
+  }
+
+  /// 0.12 积压默认顺延后，用户主动恢复今天的新词：只写当日 override，
+  /// 不改任何词书的配额（次日自动回到正常计划）。
+  Future<void> _setTodayNewLimit(
+    BuildContext context,
+    WidgetRef ref,
+    LearningPreferences preferences,
+    String todayKey,
+    int limit,
+  ) async {
+    final updated = preferences.copyWith(
+      todayNewOverride: limit,
+      overrideDate: todayKey,
+    );
+    await ref.read(learningPreferencesRepositoryProvider).save(updated);
+    ref.invalidate(learningPreferencesProvider);
+    ref.invalidate(studySummaryProvider);
+    if (context.mounted) {
+      showToast(context, '今天恢复 $limit 个新词，配额没有改。');
     }
   }
 }
@@ -479,6 +548,7 @@ class _PlanCard extends ConsumerWidget {
         .setDailyNewLimit(overview.book.id, clamped);
     ref.invalidate(studySummaryProvider);
     ref.invalidate(booksOverviewProvider);
+    ref.invalidate(bookOverviewProvider(overview.book.id));
     if (context.mounted) {
       showToast(context, '「${overview.book.name}」每日新词已改为 $clamped');
     }

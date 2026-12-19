@@ -8,6 +8,7 @@ import '../features/ai/chat_page.dart';
 import '../features/ai/reading_test_page.dart';
 import '../features/books/book_detail_page.dart';
 import '../features/books/books_page.dart';
+import '../features/books/cut_words_page.dart';
 import '../features/import/file_import_page.dart';
 import '../features/import/import_flow_args.dart';
 import '../features/import/import_entry_page.dart';
@@ -19,12 +20,19 @@ import '../features/plan/plan_page.dart';
 import '../features/quiz/quiz_models.dart';
 import '../features/quiz/quiz_page.dart';
 import '../features/quiz/quiz_summary_page.dart';
+import '../features/quiz/wrong_words_page.dart';
 import '../features/search/search_page.dart';
 import '../features/settings/learning_preferences_page.dart';
 import '../features/settings/reminder_settings_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/settings/update_page.dart';
 import '../features/stats/stats_page.dart';
+import '../features/test/test_history_page.dart';
+import '../features/test/test_models.dart';
+import '../features/test/test_quiz_page.dart';
+import '../features/test/test_result_page.dart';
+import '../features/test/test_setup_page.dart';
+import '../features/vocab/vocab_test_page.dart';
 import '../domain/repositories/repositories.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -51,6 +59,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           };
           return BookDetailPage(bookId: state.pathParameters['bookId']!, initialFilter: filter);
         },
+      ),
+      GoRoute(
+        path: '/books/:bookId/cut',
+        builder: (context, state) =>
+            CutWordsPage(bookId: state.pathParameters['bookId']!),
       ),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
       GoRoute(path: '/settings/ai', builder: (context, state) => const AiConfigPage()),
@@ -117,6 +130,54 @@ final routerProvider = Provider<GoRouter>((ref) {
           final extra = state.extra;
           if (extra is! ImportResultArgs) return const _InvalidFlowPage();
           return ImportResultPage(args: extra);
+        },
+      ),
+      GoRoute(path: '/wrong', builder: (context, state) => const WrongWordsPage()),
+      // 0.14 测试局：入口 → 历史 / 结果 / 具体一局。
+      // /test/history 与 /test/result 必须排在 /test/:bookId 之前。
+      GoRoute(path: '/test', builder: (context, state) => const TestSetupPage()),
+      GoRoute(
+        path: '/test/history',
+        builder: (context, state) => const TestHistoryPage(),
+      ),
+      GoRoute(
+        path: '/test/result',
+        builder: (context, state) {
+          final extra = state.extra;
+          if (extra is! TestResult) return const _InvalidFlowPage();
+          return TestResultPage(result: extra);
+        },
+      ),
+      GoRoute(
+        path: '/test/:bookId',
+        builder: (context, state) {
+          final count =
+              int.tryParse(state.uri.queryParameters['count'] ?? '') ?? 10;
+          return TestQuizPage(
+            bookId: state.pathParameters['bookId']!,
+            questionCount: switch (count) {
+              20 => 20,
+              30 => 30,
+              _ => 10,
+            },
+          );
+        },
+      ),
+      // 0.14 词汇量快速测评：不依赖任何词书。
+      GoRoute(path: '/vocab', builder: (context, state) => const VocabTestPage()),
+      // 必须排在 /quiz/:bookId 之前，否则 "wrong" 会被当成 bookId。
+      GoRoute(
+        path: '/quiz/wrong',
+        builder: (context, state) {
+          final extra = state.extra;
+          if (extra is! List<String> || extra.isEmpty) {
+            return const _InvalidFlowPage();
+          }
+          return QuizPage(
+            bookId: extra.first,
+            mode: QuizMode.wrong,
+            wrongBookIds: extra,
+          );
         },
       ),
       GoRoute(

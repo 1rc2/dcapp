@@ -1,7 +1,7 @@
 name: wordbook
 description: 自制背单词（Flutter 双端 + SQLite 本地优先）
 publish_to: "none"
-version: 0.10.0+1000
+version: 0.14.0+1400
 
 environment:
   sdk: ^3.12.0
@@ -40,3 +40,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/dict/
+    - assets/content/

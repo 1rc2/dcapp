@@ -32,6 +32,10 @@ void main() {
     expect(prefs.optionCount, 4);
     expect(prefs.wordOrder, WordOrder.book);
     expect(prefs.isQuestionEnabled(QuestionType.judge), isTrue);
+    // v14：内容展示开关默认全开。
+    expect(prefs.showExamples, isTrue);
+    expect(prefs.showPhrases, isTrue);
+    expect(prefs.showRoots, isTrue);
 
     final db = await fixture.database.database;
     final rows = await db.query('app_settings');
@@ -54,6 +58,8 @@ void main() {
         wordOrder: WordOrder.random,
         todayNewOverride: 0,
         overrideDate: '2026-12-16',
+        showExamples: false,
+        showRoots: false,
       ),
     );
 
@@ -70,6 +76,9 @@ void main() {
     expect(prefs.wordOrder, WordOrder.random);
     expect(prefs.activeNewOverride('2026-12-16'), 0);
     expect(prefs.activeNewOverride('2026-12-17'), isNull);
+    expect(prefs.showExamples, isFalse);
+    expect(prefs.showPhrases, isTrue);
+    expect(prefs.showRoots, isFalse);
 
     final db = await fixture.database.database;
     final rows = await db.query('app_settings');

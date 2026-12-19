@@ -82,6 +82,13 @@ class _AppBootstrapState extends ConsumerState<AppBootstrap>
           if (!mounted) return;
           setState(() => _integrityError = error);
         }
+        // 0.13：首屏稳定后把例句/词组/词根幂等铺进主库，
+        // 避免用户第一次展开词条时卡在几万条插入上；失败不影响主功能。
+        try {
+          await ref.read(wordContentRepositoryProvider).ensureSeeded();
+        } on Object {
+          // 内容铺库失败只影响展示，下次展开词条会再试。
+        }
         // 首屏稳定后再静默检查更新：失败不打扰，有更新才按频率弹窗。
         if (!mounted || !_shouldAutoCheckUpdates()) return;
         await runStartupUpdateCheck(context, ref);

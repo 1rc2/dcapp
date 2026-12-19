@@ -32,10 +32,15 @@ class QuizResult {
     required this.finishedAt,
     this.totalWords = 0,
     this.settledWords = 0,
+    this.wrongBookIds = const [],
   });
 
   final String bookId;
   final String bookName;
+
+  /// 跨书错词局带上的全部词书 id；单本局为空。
+  /// 0.12 修复：小结页「再练错词」要回到同一跨书局，而不是退化成单本。
+  final List<String> wrongBookIds;
 
   /// 本局全部作答（**按答题次数**，同一个词会重复出现，07 §4）。
   final List<StudyAnswer> answers;

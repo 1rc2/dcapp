@@ -127,7 +127,14 @@ class QuizSummaryPage extends StatelessWidget {
           const SizedBox(height: 20),
           if (result.wrongEntries.isNotEmpty)
             FilledButton(
-              onPressed: () => context.pushReplacement('/quiz/${result.bookId}?mode=wrong'),
+              onPressed: () {
+                // 跨书错词局要回到同一批词书；单本局沿用原来的单本错词模式。
+                if (result.wrongBookIds.length > 1) {
+                  context.pushReplacement('/quiz/wrong', extra: result.wrongBookIds);
+                } else {
+                  context.pushReplacement('/quiz/${result.bookId}?mode=wrong');
+                }
+              },
               child: const Text('再练错词'),
             ),
           const SizedBox(height: 8),

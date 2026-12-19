@@ -32,4 +32,7 @@ abstract final class SettingKeys {
   static const updateLastCheckAt = 'update.last_check_at';
   static const updateLastPromptCode = 'update.last_prompt_code';
   static const updateLastPromptAt = 'update.last_prompt_at';
+
+  /// 词书库/搜索加入官方考试词书时上次选的版本（full / core）。
+  static const lastOfficialEdition = 'library.last_edition';
 }
