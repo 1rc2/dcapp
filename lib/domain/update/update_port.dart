@@ -34,9 +34,7 @@ class DownloadProgress {
 class DownloadOutcome {
   const DownloadOutcome.completed(this.path) : paused = false;
 
-  const DownloadOutcome.paused()
-      : path = null,
-        paused = true;
+  const DownloadOutcome.paused() : path = null, paused = true;
 
   final String? path;
   final bool paused;
@@ -44,7 +42,10 @@ class DownloadOutcome {
 
 /// 下载失败：message 可直接展示；checksum 表示校验不通过。
 class DownloadFailure implements Exception {
-  const DownloadFailure(this.message, {this.kind = DownloadFailureKind.network});
+  const DownloadFailure(
+    this.message, {
+    this.kind = DownloadFailureKind.network,
+  });
 
   final String message;
   final DownloadFailureKind kind;
@@ -56,6 +57,24 @@ class DownloadFailure implements Exception {
 }
 
 enum DownloadFailureKind { network, checksum, storage, unsupported }
+
+/// 拉起系统安装器的结果。
+///
+/// 0.14.2：原生侧本来就能区分「没授权」与「拉不起来」，这里把原因带上来，
+/// 更新页才能给出准确说明并保留浏览器兜底入口。
+enum InstallResult {
+  launched('系统安装器已拉起'),
+  permissionDenied('还没允许「安装未知应用」，系统安装器无法安装'),
+  installerUnavailable('系统安装器没能拉起，可能被系统或安全软件拦截'),
+  unsupported('当前平台不支持应用内安装');
+
+  const InstallResult(this.reason);
+
+  /// 可直接展示给用户的原因。
+  final String reason;
+
+  bool get ok => this == InstallResult.launched;
+}
 
 /// 更新检查/下载/安装的可替换端口。
 abstract interface class AppUpdater {
@@ -74,8 +93,8 @@ abstract interface class AppUpdater {
     required bool Function() isPaused,
   });
 
-  /// 拉起系统安装器。返回 false 表示需要用户先授权「安装未知应用」。
-  Future<bool> install(String apkPath);
+  /// 拉起系统安装器。非 [InstallResult.launched] 时 UI 给出原因并保留浏览器兜底。
+  Future<InstallResult> install(String apkPath);
 
   Future<void> openDownloadPage();
 

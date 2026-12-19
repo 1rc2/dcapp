@@ -38,7 +38,8 @@ class HttpAppUpdater implements AppUpdater {
        _clock = clock,
        _clientFactory = clientFactory ?? http.Client.new,
        _installer = installer,
-       _downloader = downloader ?? ResumableDownloader(clientFactory: clientFactory),
+       _downloader =
+           downloader ?? ResumableDownloader(clientFactory: clientFactory),
        _deviceAbi = deviceAbi;
 
   final SettingsRepository _settings;
@@ -111,7 +112,10 @@ class HttpAppUpdater implements AppUpdater {
     await directory.create(recursive: true);
     final suffix = package.abi ?? 'universal';
     final target = File(
-      p.join(directory.path, 'wordbook-${package.sha1.substring(0, 8)}-$suffix.apk'),
+      p.join(
+        directory.path,
+        'wordbook-${package.sha1.substring(0, 8)}-$suffix.apk',
+      ),
     );
 
     // 清理其它版本/ABI 的残留，避免缓存越堆越大；当前目标文件保留以便续传。
@@ -131,9 +135,14 @@ class HttpAppUpdater implements AppUpdater {
   }
 
   @override
-  Future<bool> install(String apkPath) async {
-    if (!Platform.isAndroid) return false;
-    return _installer.installApk(apkPath);
+  Future<InstallResult> install(String apkPath) async {
+    if (!Platform.isAndroid) return InstallResult.unsupported;
+    final code = await _installer.installApk(apkPath);
+    return switch (code) {
+      'ok' => InstallResult.launched,
+      'permission' => InstallResult.permissionDenied,
+      _ => InstallResult.installerUnavailable,
+    };
   }
 
   @override

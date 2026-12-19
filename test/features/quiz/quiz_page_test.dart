@@ -293,7 +293,13 @@ WordBook testBook({int dailyNewLimit = 20}) => WordBook(
       updatedAt: DateTime(2026, 1, 1),
     );
 
-WordItem testItem(String id, String word, {String? phonetic}) => WordItem(
+WordItem testItem(
+  String id,
+  String word, {
+  String? phonetic,
+  String? definition,
+}) =>
+    WordItem(
       id: id,
       wordBookId: 'book_1',
       word: word,
@@ -305,7 +311,7 @@ WordItem testItem(String id, String word, {String? phonetic}) => WordItem(
         WordDefinition(
           id: 'd_$id',
           wordItemId: id,
-          text: '释义 $word',
+          text: definition ?? '释义 $word',
           source: DefinitionSource.userImport,
           position: 0,
           createdAt: DateTime(2026, 1, 1),
@@ -350,11 +356,13 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
   SpeechService? speech,
   WordBook? book,
   int learnedTodayNew = 0,
+  Size viewSize = const Size(900, 2000),
 }) async {
   final fakeCommitter = committer as _FakeCommitter? ?? _FakeCommitter();
   final clock = FixedClock(DateTime(2026, 12, 16, 10));
-  // 反馈区比一屏高，给测试一块更大的画布，避免「继续」在懒加载列表外。
-  tester.view.physicalSize = const Size(900, 2000);
+  // 0.14.1 起反馈「继续」固定在底部操作条；默认仍给大画布跑整局流程，
+  // 小屏回归测试通过 viewSize 指定 360×640 / 390×844。
+  tester.view.physicalSize = viewSize;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -439,6 +447,42 @@ Future<void> continueNext(WidgetTester tester, FixedClock clock) async {
   );
   await tester.tap(button);
   await tester.pumpAndSettle();
+}
+
+/// 0.14.1 小屏回归：在当前选择题里挑一个错误选项作答。
+Future<void> answerWrongOption(WidgetTester tester, StudyCard card) async {
+  final correct = card.item.primaryDefinition!.text;
+  final keys = tester
+      .widgetList<KeyedSubtree>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget.key is ValueKey<String> &&
+              (widget.key! as ValueKey<String>).value.startsWith('option-'),
+        ),
+      )
+      .map((widget) => (widget.key! as ValueKey<String>).value)
+      .where((key) => key != 'option-$correct')
+      .toList();
+  expect(keys, isNotEmpty, reason: '至少应有一个错误选项');
+  await tester.tap(find.byKey(ValueKey(keys.first)));
+  await tester.pump();
+}
+
+/// 断言底部「继续」与操作条完整落在视口内（无需滚动即可点到）。
+void expectContinueOnScreen(WidgetTester tester, Size size) {
+  final continueFinder = find.byKey(const ValueKey('quiz-continue'));
+  expect(continueFinder, findsOneWidget);
+  final rect = tester.getRect(continueFinder);
+  expect(rect.left, greaterThanOrEqualTo(0));
+  expect(rect.top, greaterThanOrEqualTo(0));
+  expect(rect.right, lessThanOrEqualTo(size.width));
+  expect(rect.bottom, lessThanOrEqualTo(size.height));
+
+  final barFinder = find.byKey(const ValueKey('feedback-action-bar'));
+  expect(barFinder, findsOneWidget);
+  final bar = tester.getRect(barFinder);
+  expect(bar.top, greaterThanOrEqualTo(0));
+  expect(bar.bottom, lessThanOrEqualTo(size.height));
 }
 
 void main() {
@@ -630,7 +674,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '提交'));
     await tester.pump();
     expect(find.text('答错了。'), findsOneWidget);
-    expect(find.textContaining('你写的是 abando'), findsOneWidget);
+    expect(find.textContaining('你写的是「abando'), findsOneWidget);
     expect(committer.calls, isEmpty);
   });
 
@@ -763,4 +807,68 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('计划页'), findsOneWidget);
   });
+
+  // 0.14.1 反馈区布局回归：360×640 与 390×844 上「继续」必须一屏可见。
+  for (final size in const <Size>[Size(360, 640), Size(390, 844)]) {
+    final label = '${size.width.toInt()}x${size.height.toInt()}';
+
+    testWidgets('小屏 $label：答错后不滚动即可点「继续」', (tester) async {
+      final items = [for (var i = 0; i < 5; i++) testItem('w$i', 'word$i')];
+      final (_, clock) = await pumpQuiz(tester, items: items, viewSize: size);
+      final expected = buildExpected(items);
+
+      await answerWrongOption(tester, expected.first);
+      await tester.pump();
+
+      expect(find.text('答错了。'), findsOneWidget);
+      // 答错只留「继续」，不出现档位按钮。
+      expect(find.byKey(const ValueKey('rating-known')), findsNothing);
+      expect(find.byKey(const ValueKey('rating-fuzzy')), findsNothing);
+      expectContinueOnScreen(tester, size);
+
+      // 不做任何滚动，直接点固定操作条上的「继续」。
+      clock.advance(const Duration(seconds: 2));
+      await tester.tap(find.byKey(const ValueKey('quiz-continue')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('feedback-action-bar')), findsNothing);
+      expect(find.text('第 2/15 题'), findsOneWidget);
+    });
+
+    testWidgets('小屏 $label：答对后档位与「继续」同屏可点', (tester) async {
+      final items = [for (var i = 0; i < 5; i++) testItem('w$i', 'word$i')];
+      final (_, clock) = await pumpQuiz(tester, items: items, viewSize: size);
+      final expected = buildExpected(items);
+
+      await answerCorrectly(tester, expected.first);
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('rating-known')), findsOneWidget);
+      expect(find.byKey(const ValueKey('rating-fuzzy')), findsOneWidget);
+      expectContinueOnScreen(tester, size);
+
+      clock.advance(const Duration(seconds: 2));
+      await tester.tap(find.byKey(const ValueKey('quiz-continue')));
+      await tester.pumpAndSettle();
+      expect(find.text('第 2/15 题'), findsOneWidget);
+    });
+
+    testWidgets('小屏 $label：100 字以上长释义也不顶走「继续」', (tester) async {
+      final longDefinition = 'n. ${'很长的释义内容' * 20}';
+      final items = [
+        testItem('w0', 'word0', definition: longDefinition),
+        for (var i = 1; i < 5; i++) testItem('w$i', 'word$i'),
+      ];
+      final (_, clock) = await pumpQuiz(tester, items: items, viewSize: size);
+      final expected = buildExpected(items);
+
+      await answerWrongOption(tester, expected.first);
+      await tester.pump();
+
+      expectContinueOnScreen(tester, size);
+      clock.advance(const Duration(seconds: 2));
+      await tester.tap(find.byKey(const ValueKey('quiz-continue')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('feedback-action-bar')), findsNothing);
+    });
+  }
 }

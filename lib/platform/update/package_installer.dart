@@ -2,23 +2,24 @@ import 'package:flutter/services.dart';
 
 /// 原生能力桥：安装 APK 与打开浏览器。
 ///
-/// 安装失败（未授权「安装未知应用」、厂商拦截、iOS 不支持）返回 false，
-/// 由调用方降级到浏览器下载，不把用户卡死在「无法更新」。
+/// 安装结果原样带回原生侧的原因码：`ok` / `permission` / `error`，
+/// 由更新服务映射成 [InstallResult]，再由调用方降级到浏览器下载。
 class PackageInstaller {
   const PackageInstaller();
 
   static const MethodChannel _channel = MethodChannel('wordbook/platform');
 
-  Future<bool> installApk(String path) async {
+  /// 返回原生结果码；异常统一按 `error`（安装器拉不起来）处理。
+  Future<String> installApk(String path) async {
     try {
       final result = await _channel.invokeMethod<String>('installApk', {
         'path': path,
       });
-      return result == 'ok';
+      return result ?? 'error';
     } on MissingPluginException {
-      return false;
+      return 'error';
     } on PlatformException {
-      return false;
+      return 'error';
     }
   }
 

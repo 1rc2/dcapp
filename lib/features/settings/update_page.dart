@@ -24,6 +24,7 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
   UpdatePackage? _package;
   String? _checkError;
   DownloadFailure? _downloadFailure;
+  InstallResult? _installResult;
   DownloadProgress? _progress;
   int _lastSourceIndex = 0;
 
@@ -38,6 +39,7 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
       _checking = true;
       _checkError = null;
       _downloadFailure = null;
+      _installResult = null;
     });
     try {
       final check = await ref.read(appUpdaterProvider).check();
@@ -78,9 +80,12 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
       _downloading = true;
       _pauseRequested = false;
       _downloadFailure = null;
+      _installResult = null;
     });
     try {
-      final outcome = await ref.read(appUpdaterProvider).download(
+      final outcome = await ref
+          .read(appUpdaterProvider)
+          .download(
             package,
             startSource: _lastSourceIndex,
             onProgress: (progress) {
@@ -99,10 +104,12 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
         return;
       }
       setState(() => _downloading = false);
-      final installed = await ref.read(appUpdaterProvider).install(outcome.path!);
+      final result = await ref.read(appUpdaterProvider).install(outcome.path!);
       if (!mounted) return;
-      if (!installed) {
-        await _offerBrowser('安装器没有打开，通常是还没允许「安装未知应用」。可以改用浏览器下载安装包。');
+      // 0.14.2：安装失败保留具体原因（无权限 / 拉起失败），
+      // 浏览器兜底入口常驻在页面与弹窗上，不再用一次性对话框。
+      if (!result.ok) {
+        setState(() => _installResult = result);
       }
     } on DownloadFailure catch (error) {
       if (!mounted) return;
@@ -131,7 +138,9 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
   }
 
   static String _formatBytes(int bytes) {
-    if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
     if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
     return '$bytes B';
   }
@@ -155,27 +164,19 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
         ' · ${_formatSpeed(progress.speed)} · ${_formatRemaining(progress.remaining)} · $source';
   }
 
-  Future<void> _offerBrowser(String message) async {
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('改用浏览器下载？'),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('去浏览器下载'),
-          ),
-        ],
-      ),
+  Future<void> _openDownloadPage() async {
+    await ref.read(appUpdaterProvider).openDownloadPage();
+  }
+
+  /// 0.14.2 常驻次级入口：失败态也不隐藏，放在主按钮下方。
+  Widget _browserEntry() {
+    return OutlinedButton.icon(
+      key: const ValueKey('open-download-page'),
+      onPressed: _openDownloadPage,
+      icon: const Icon(Icons.open_in_browser, size: 18),
+      label: const Text('用浏览器打开下载页'),
+      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
     );
-    if (go == true) {
-      await ref.read(appUpdaterProvider).openDownloadPage();
-    }
   }
 
   @override
@@ -209,7 +210,7 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 16),
-          if (_checking)
+          if (_checking) ...[
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 24),
               child: Center(
@@ -221,8 +222,9 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                   ],
                 ),
               ),
-            )
-          else if (_checkError != null)
+            ),
+            _browserEntry(),
+          ] else if (_checkError != null)
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -232,6 +234,16 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                 ),
                 const SizedBox(height: 8),
                 FilledButton(onPressed: _checkUpdate, child: const Text('重试')),
+                const SizedBox(height: 4),
+                Text(
+                  '清单请求失败时，可以先从浏览器下载安装包。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _browserEntry(),
               ],
             )
           else if (manifest == null) ...[
@@ -259,6 +271,8 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
             ),
             const SizedBox(height: 12),
             OutlinedButton(onPressed: _checkUpdate, child: const Text('再检查一次')),
+            const SizedBox(height: 8),
+            _browserEntry(),
           ] else ...[
             Card(
               child: Padding(
@@ -325,6 +339,14 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                 severity: NoticeSeverity.error,
               ),
             ],
+            if (_installResult != null && !_installResult!.ok) ...[
+              const SizedBox(height: 8),
+              NoticeBar(
+                key: const ValueKey('install-failure'),
+                message: '${_installResult!.reason}。可改用浏览器下载安装包。',
+                severity: NoticeSeverity.error,
+              ),
+            ],
             const SizedBox(height: 16),
             if (_downloading) ...[
               LinearProgressIndicator(value: _progress?.fraction),
@@ -335,7 +357,9 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
-                onPressed: _pauseRequested ? null : () => setState(() => _pauseRequested = true),
+                onPressed: _pauseRequested
+                    ? null
+                    : () => setState(() => _pauseRequested = true),
                 icon: const Icon(Icons.pause),
                 label: Text(_pauseRequested ? '正在暂停…' : '暂停'),
               ),
@@ -345,13 +369,18 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
                 const SizedBox(height: 6),
                 Text(
                   '已保留进度：${_progressLine(_progress!)}',
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
                 const SizedBox(height: 8),
               ],
               FilledButton.icon(
                 onPressed: () => _downloadAndInstall(),
-                icon: Icon(_progress == null ? Icons.download : Icons.play_arrow),
+                icon: Icon(
+                  _progress == null ? Icons.download : Icons.play_arrow,
+                ),
                 label: Text(
                   _progress == null
                       ? (check?.isForced == true ? '立即更新' : '下载并安装')
@@ -371,9 +400,12 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
               ],
             ],
             const SizedBox(height: 8),
+            _browserEntry(),
+            const SizedBox(height: 8),
             Text(
               '下载完成后会校验 sha1；校验不通过会删除文件并要求重试。'
-              'Android 首次安装需要允许「安装未知应用」。',
+              'Android 首次安装需要允许「安装未知应用」。'
+              '应用内更新失败时，可用上面的浏览器入口兜底。',
               style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
             ),
           ],
@@ -406,9 +438,24 @@ Future<void> runStartupUpdateCheck(BuildContext context, WidgetRef ref) async {
           canPop: false,
           child: AlertDialog(
             title: Text('需要更新到 ${manifest.versionName}'),
-            content: Text(
-              '当前版本 ${check.currentCode} 已不再支持，需要更新后才能继续使用。\n\n'
-              '${manifest.notesPreview}',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '当前版本 ${check.currentCode} 已不再支持，需要更新后才能继续使用。\n\n'
+                  '${manifest.notesPreview}',
+                ),
+                const SizedBox(height: 4),
+                // 0.14.2：弹窗也常驻浏览器兜底，不依赖应用内下载器。
+                TextButton.icon(
+                  key: const ValueKey('dialog-open-download-page'),
+                  onPressed: () =>
+                      ref.read(appUpdaterProvider).openDownloadPage(),
+                  icon: const Icon(Icons.open_in_browser, size: 18),
+                  label: const Text('用浏览器打开下载页'),
+                ),
+              ],
             ),
             actions: [
               TextButton(
@@ -434,7 +481,21 @@ Future<void> runStartupUpdateCheck(BuildContext context, WidgetRef ref) async {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('发现新版本 ${manifest.versionName}'),
-        content: Text('${manifest.sizeLabel}\n\n${manifest.notesPreview}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${manifest.sizeLabel}\n\n${manifest.notesPreview}'),
+            const SizedBox(height: 4),
+            // 0.14.2：弹窗也常驻浏览器兜底，不依赖应用内下载器。
+            TextButton.icon(
+              key: const ValueKey('dialog-open-download-page'),
+              onPressed: () => ref.read(appUpdaterProvider).openDownloadPage(),
+              icon: const Icon(Icons.open_in_browser, size: 18),
+              label: const Text('用浏览器打开下载页'),
+            ),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),

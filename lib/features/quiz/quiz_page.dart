@@ -240,7 +240,7 @@ class _QuizPageState extends ConsumerState<QuizPage>
     final showFeedback = controller.phase == QuizPhase.feedback;
 
     final content = ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: EdgeInsets.fromLTRB(20, 4, 20, showFeedback ? 12 : 24),
       children: [
         Row(
           children: [
@@ -373,16 +373,20 @@ class _QuizPageState extends ConsumerState<QuizPage>
                 label: const Text('斩掉这个词（不再出现）'),
               ),
             ),
-          const SizedBox(height: 8),
-          TextButton(
-            onPressed: () => unawaited(controller.advance()),
-            child: const Text('继续'),
-          ),
         ],
       ],
     );
 
-    if (!showFeedback) return content;
+    // 0.14.1：反馈态的「继续」固定在底部安全区之上，题面/选项/解析独立滚动，
+    // 释义再长、屏幕再小也不会把按钮顶出视口。
+    final body = Column(
+      children: [
+        Expanded(child: content),
+        if (showFeedback) _FeedbackActionBar(controller: controller),
+      ],
+    );
+
+    if (!showFeedback) return body;
     // 键盘 Enter / 空格 = 采用当前高亮档位，省一次点击（10 §2.1）。
     return CallbackShortcuts(
       bindings: {
@@ -391,7 +395,7 @@ class _QuizPageState extends ConsumerState<QuizPage>
         const SingleActivator(LogicalKeyboardKey.space): () =>
             unawaited(controller.advance()),
       },
-      child: Focus(autofocus: true, child: content),
+      child: Focus(autofocus: true, child: body),
     );
   }
 
@@ -862,6 +866,7 @@ class _FeedbackPanel extends StatelessWidget {
     final interval = controller.intervalPreview;
     final scheme = Theme.of(context).colorScheme;
 
+    // 0.14.1：文案压缩成「对错 + 下次间隔」一行，不再重复解释档位规则。
     // AC-827：「下次 X 天后」只在结算那次出现；中途出现只说「本局还会再考」。
     final String title;
     if (!correct) {
@@ -883,7 +888,7 @@ class _FeedbackPanel extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: BoxDecoration(
         color: tone.$1,
         borderRadius: BorderRadius.circular(12),
@@ -893,33 +898,60 @@ class _FeedbackPanel extends StatelessWidget {
         children: [
           Row(
             children: [
+              Icon(
+                correct ? Icons.check_circle : Icons.cancel,
+                size: 18,
+                color: tone.$2,
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   title,
-                  style: TextStyle(fontSize: 14, color: tone.$2),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: tone.$2,
+                  ),
                 ),
               ),
-              if (!correct) const _RatingTag(label: '忘记', tone: _RatingTone.forgot),
+              if (!correct)
+                const _RatingTag(label: '忘记', tone: _RatingTone.forgot),
             ],
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          const SizedBox(height: 8),
+          Row(
             children: [
               Text(
-                card?.item.word ?? '',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                '正确答案',
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
               ),
-              Text(primary?.text ?? '', style: const TextStyle(fontSize: 14)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  card?.item.word ?? '',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
               if (primary != null) SourceTag(source: primary.source),
             ],
           ),
+          const SizedBox(height: 2),
+          _DefinitionBlock(text: primary?.text ?? ''),
+          if (controller.spellingHintShown && isSpellingQuestion) ...[
+            const SizedBox(height: 4),
+            const Text(
+              '已显示首字母提示，这题最高记为「模糊」。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
           if (isSpellingQuestion && !correct) ...[
             const SizedBox(height: 4),
             Text(
-              '差一点：你写的是 ${controller.chosenOption ?? ''}，'
-              '正确答案是 ${card?.item.word ?? ''}。',
+              '你写的是「${controller.chosenOption ?? ''}」，'
+              '正确答案是「${card?.item.word ?? ''}」。',
               style: const TextStyle(fontSize: 12),
             ),
           ],
@@ -940,27 +972,58 @@ class _FeedbackPanel extends StatelessWidget {
               showAllWhenPrefsMissing: true,
               examplesOnly: true,
             ),
-          if (!settles && correct) ...[
-            const SizedBox(height: 4),
-            const Text(
-              '这个词本局还有一次，先不用记间隔。',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-          if (controller.spellingHintShown && isSpellingQuestion) ...[
-            const SizedBox(height: 4),
-            const Text(
-              '已显示首字母提示，这题最高记为「模糊」。',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-          // 三档自评：答错不给按钮；答对预选一档，可改选一次。
-          if (controller.showRatingChoices) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
+        ],
+      ),
+    );
+  }
+}
+
+/// 解析正文：短释义直接展示；长释义（≥80 字）在反馈内部滚动，
+/// 避免把例句和底部操作条顶出屏幕。
+class _DefinitionBlock extends StatelessWidget {
+  const _DefinitionBlock({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    if (text.trim().isEmpty) return const SizedBox.shrink();
+    final body = Text(
+      text,
+      style: const TextStyle(fontSize: 14, height: 1.4),
+    );
+    if (text.length <= 80) return body;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 92),
+      child: Scrollbar(
+        child: SingleChildScrollView(child: body),
+      ),
+    );
+  }
+}
+
+/// 0.14.1 反馈态底部固定操作条（含 safe area）：
+/// 「认识 / 模糊」紧凑并排，「继续」始终可见；答错时只留「继续」。
+class _FeedbackActionBar extends StatelessWidget {
+  const _FeedbackActionBar({required this.controller});
+
+  final QuizController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final rating = controller.selectedRating;
+    return Material(
+      key: const ValueKey('feedback-action-bar'),
+      color: scheme.surface,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Row(
+            children: [
+              if (controller.showRatingChoices) ...[
                 _RatingChoice(
                   key: const ValueKey('rating-known'),
                   label: '认识',
@@ -971,6 +1034,7 @@ class _FeedbackPanel extends StatelessWidget {
                       ? null
                       : () => controller.chooseRating(AnswerRating.known),
                 ),
+                const SizedBox(width: 8),
                 _RatingChoice(
                   key: const ValueKey('rating-fuzzy'),
                   label: '模糊',
@@ -980,15 +1044,21 @@ class _FeedbackPanel extends StatelessWidget {
                       ? null
                       : () => controller.chooseRating(AnswerRating.fuzzy),
                 ),
+                const SizedBox(width: 10),
               ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '这题答对了，你觉得自己是【认识】还是【模糊】？（预选已高亮，可直接继续）',
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ],
+              Expanded(
+                child: SizedBox(
+                  height: 46,
+                  child: FilledButton(
+                    key: const ValueKey('quiz-continue'),
+                    onPressed: () => unawaited(controller.advance()),
+                    child: const Text('继续'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1021,7 +1091,8 @@ class _RatingChoice extends StatelessWidget {
     final solid = selected && tone == _RatingTone.known;
     final disabled = onTap == null;
     return ConstrainedBox(
-      constraints: const BoxConstraints(minWidth: 96, minHeight: 44),
+      // 0.14.1：紧凑胶囊，高度 44，不再占大块卡片面积。
+      constraints: const BoxConstraints(minWidth: 68, minHeight: 44),
       child: Material(
         color: solid ? accent : (selected ? soft : Colors.white),
         borderRadius: BorderRadius.circular(10),
@@ -1030,7 +1101,7 @@ class _RatingChoice extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           child: Container(
             alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               border: Border.all(
                 color: disabled ? scheme.outlineVariant : accent,
