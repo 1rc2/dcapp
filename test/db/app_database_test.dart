@@ -28,8 +28,8 @@ void main() {
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 16);
-    expect(schemaVersion, 16);
+    expect(await db.getVersion(), 17);
+    expect(schemaVersion, 17);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -52,6 +52,9 @@ void main() {
       'test_answer',
       'test_session',
       'vocab_test',
+      'study_run',
+      'ai_analysis',
+      'ai_memory',
       'word_book',
       'word_definition',
       'word_item',
@@ -173,7 +176,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 16);
+    expect(await reopened.getVersion(), 17);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -191,7 +194,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 16);
+    expect(await db.getVersion(), 17);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -234,7 +237,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 16);
+    expect(await restored.getVersion(), 17);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -342,7 +345,7 @@ void main() {
     );
   });
 
-  test('v4 库增量升级到 v16：补齐列与结算/偏好/内容/测试表，旧数据保留', () async {
+  test('v4 库增量升级到 v17：补齐列与结算/偏好/内容/测试表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -383,7 +386,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 16);
+    expect(await db.getVersion(), 17);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -518,10 +521,10 @@ void main() {
     await appDb.close();
   });
 
-  test('v15 → v16 增量升级：新列带默认值，旧数据不丢，降级仍可写', () async {
+  test('v15 → v17 增量升级：新列带默认值，旧数据不丢，降级仍可写', () async {
     final path = dbPath('upgrade_v15.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
-    // 只造 v15 已有的结构（v16 之前没有 q_cloze / q_sentence / q_translate / source）。
+    // 只造 v15 已有的结构（v15 之前没有 q_cloze / q_sentence / q_translate / source）。
     await raw.execute('''CREATE TABLE word_book (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -635,7 +638,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 16);
+    expect(await db.getVersion(), 17);
 
     // 旧数据一条不丢。
     expect(
@@ -783,6 +786,137 @@ void main() {
       ),
       1,
     );
+    await appDb.close();
+  });
+
+  test('v16 → v17 增量升级：只新增三张表，旧数据不丢且可回滚写', () async {
+    final path = dbPath('upgrade_v16.db');
+    // 先用当前基线建库并写入数据，再删掉 v17 的三张新表把版本退回 16，
+    // 等价于「v16 老库升上来」，且不必手写全部历史 DDL。
+    final seed = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final seeded = await seed.database;
+    await seeded.insert('word_book', {
+      'id': 'book_v16',
+      'name': '升级前的词书',
+      'daily_new_limit': 20,
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await seeded.insert('word_item', {
+      'id': 'w_v16',
+      'word_book_id': 'book_v16',
+      'word': 'abandon',
+      'word_key': 'abandon',
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await seeded.insert('review_log', {
+      'id': 'log_v16',
+      'word_item_id': 'w_v16',
+      'word_book_id': 'book_v16',
+      'question_type': 'en2def',
+      'quality': 4,
+      'is_correct': 1,
+      'is_new': 1,
+      'duration_ms': 4200,
+      'reviewed_day': '2026-12-16',
+      'created_at': 1,
+      'rating': 'known',
+    });
+    await seed.close();
+
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    for (final table in const ['study_run', 'ai_analysis', 'ai_memory']) {
+      await raw.execute('DROP TABLE IF EXISTS $table');
+    }
+    await raw.execute('PRAGMA user_version = 16');
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    expect(await db.getVersion(), 17);
+
+    // 旧数据一条不丢。
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery("SELECT COUNT(*) FROM word_item WHERE id = 'w_v16'"),
+      ),
+      1,
+    );
+    final log = (await db.query(
+      'review_log',
+      where: 'id = ?',
+      whereArgs: ['log_v16'],
+    )).single;
+    expect(log['rating'], 'known');
+    expect(log['duration_ms'], 4200);
+
+    // 三张新表建出来且为空。
+    for (final table in const ['study_run', 'ai_analysis', 'ai_memory']) {
+      expect(
+        Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM $table')),
+        0,
+        reason: '$table 升级后应为空',
+      );
+    }
+
+    // 可回滚写：旧代码不写新表也能继续写旧表（新列有默认值）。
+    await db.insert('review_log', {
+      'id': 'log_after_v16',
+      'word_item_id': 'w_v16',
+      'word_book_id': 'book_v16',
+      'question_type': 'spell',
+      'quality': 3,
+      'is_correct': 1,
+      'is_new': 0,
+      'reviewed_day': '2026-12-17',
+      'created_at': 2,
+    });
+    expect(
+      (await db.query(
+        'review_log',
+        where: 'id = ?',
+        whereArgs: ['log_after_v16'],
+      )).single['source'],
+      'study',
+    );
+
+    // 新表主键幂等：同一局重复写只留一条。
+    for (var i = 0; i < 2; i++) {
+      await db.rawInsert(
+        'INSERT OR IGNORE INTO study_run '
+        '(id, book_id, mode, study_day, started_at, finished_at, active_ms, answered, correct, created_at) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ['s1', 'book_v16', 'today', '2026-12-17', 1, 2, 3000, 10, 8, 2],
+      );
+    }
+    expect(
+      Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM study_run')),
+      1,
+    );
+
+    // 记忆 key 唯一：同一 kind + key 不能插两条。
+    await db.insert('ai_memory', {
+      'id': 'm1',
+      'kind': 'daily_summary',
+      'memory_key': 'daily:2026-12-17',
+      'title': '12-17 学习',
+      'content': '10 次作答',
+      'weight': 70,
+      'source': 'local_stats',
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await expectLater(
+      db.rawInsert(
+        'INSERT INTO ai_memory '
+        '(id, kind, memory_key, title, content, weight, source, created_at, updated_at) '
+        "VALUES ('m2', 'daily_summary', 'daily:2026-12-17', 'x', 'y', 70, 'local_stats', 1, 1)",
+      ),
+      throwsA(anything),
+    );
+
+    await appDb.verifyIntegrity();
     await appDb.close();
   });
 }

@@ -101,4 +101,27 @@ score 含义：0=完全没印象，40=见过但不熟，60=认得释义，80=能
         '${sourceText == null ? '' : '待译中文：$sourceText\n'}'
         '学生答案：$answer';
   }
+
+  /// 0.16 AI 学习分析：只依据本地聚合统计，样本不足必须直说。
+  static const int analysisVersion = 1;
+
+  static const String analysisSystem = '''
+你是英语学习数据分析师。只依据给定的本地统计与记忆摘要做诊断，不要编造数据，不要虚构用户没学过的词。
+只输出一个 JSON 对象，不要输出解释、注释或 Markdown 围栏。格式：
+{"recent_status":"近期学习状态，不超过 80 字","weak_words":[{"word":"单词","reason":"为什么薄弱"}],"weak_types":[{"type":"题型中文名","reason":"原因"}],"pacing":{"daily_new_words":15,"time_advice":"时间安排建议","reason":"依据"},"stage_summary":"阶段小结，不超过 120 字","next_actions":["可执行动作"]}
+硬性要求：
+1. 统计里样本不足（enoughForPace=false 或某题型 enoughSample=false）时，明确写「数据还不够」，不要给精确速度或天数结论；
+2. weak_words 只从统计里出现过的词中选，最多 5 个；weak_types 最多 3 个；
+3. daily_new_words 必须是 0~60 的整数，且考虑当前剩余词数与每天可用时间；
+4. 全部使用简体中文，语气务实，不灌鸡汤；
+5. 记忆摘要只是背景，不要逐条复述，也不要因为摘要里没有的信息做推断。
+''';
+
+  static String analysisUser({
+    required String statsJson,
+    required String memoryBlock,
+  }) {
+    final memory = memoryBlock.trim().isEmpty ? '（暂无记忆摘要）' : memoryBlock.trim();
+    return '本地统计（JSON）：$statsJson\n\n$memory';
+  }
 }

@@ -103,12 +103,16 @@ class _ChatPageState extends ConsumerState<ChatPage> {
         });
         return;
       }
+      // 本地记忆只发有界摘要；读取失败就按空记忆继续，绝不阻塞对话。
+      final memoryDigest = await ref.read(aiMemoryServiceProvider).digest();
+      if (!mounted) return;
       final controller = ChatController(
         repository: ref.read(chatRepositoryProvider),
         client: ref.read(aiChatStreamClientProvider),
         baseUrl: config.baseUrl,
         apiKey: key,
         model: config.model,
+        memoryDigest: memoryDigest,
       );
       await controller.load();
       if (!mounted) {

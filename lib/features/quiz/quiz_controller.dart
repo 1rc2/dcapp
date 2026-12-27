@@ -10,6 +10,7 @@ import '../../app/di/providers.dart';
 import '../../core/study_day.dart';
 import '../../domain/entities/word_book.dart';
 import '../../domain/entities/word_item.dart';
+import '../../domain/repositories/analysis_repositories.dart';
 import '../../domain/settings/learning_preferences.dart';
 import '../../domain/srs/sm2.dart';
 import '../../domain/study/question_policy.dart';
@@ -806,6 +807,36 @@ class QuizController extends ChangeNotifier {
     }
   }
 
+  /// 一局结束时把「实际耗时」落库（幂等：同一 sessionId 只写一条）。
+  ///
+  /// 只写 study_run，不动调度；写失败只影响用时统计，不影响本局结果。
+  Future<void> _recordRun() async {
+    final started = _startedAt;
+    if (started == null || _sessionId.isEmpty || _answers.isEmpty) return;
+    final now = _ref.read(clockProvider).now();
+    final activeMs = _answers.fold<int>(
+      0,
+      (sum, answer) => sum + answer.elapsed.inMilliseconds,
+    );
+    try {
+      await _ref.read(studyRunRepositoryProvider).record(
+        StudyRunDraft(
+          id: _sessionId,
+          bookId: bookId,
+          mode: mode.name,
+          day: studyDayKey(now),
+          startedAt: started,
+          finishedAt: now,
+          activeMs: activeMs,
+          answered: _answers.length,
+          correct: _answers.where((answer) => answer.correct).length,
+        ),
+      );
+    } on Object {
+      // 统计写入失败不能影响已经完成的这一局。
+    }
+  }
+
   /// 用户主动结束本局（或整局答完）时清掉断点，下一次重新开局。
   Future<void> discardProgress() async {
     try {
@@ -1225,6 +1256,7 @@ class QuizController extends ChangeNotifier {
     if (current.isFinished) {
       phase = QuizPhase.finished;
       await discardProgress();
+      await _recordRun();
       _notify();
       return;
     }

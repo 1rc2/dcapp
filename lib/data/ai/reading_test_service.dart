@@ -43,6 +43,7 @@ class ReadingTestService {
     required String model,
     required List<ReadingWordCandidate> words,
     required ReadingDifficulty difficulty,
+    String memoryDigest = '',
   }) async {
     final wordCount = words.length;
     final questionCount = wordCount <= 8 ? 3 : 5;
@@ -57,6 +58,11 @@ class ReadingTestService {
       questionCount: questionCount,
     );
 
+    final systemPrompt = memoryDigest.trim().isEmpty
+        ? PromptTemplates.readingTestSystem
+        : '${PromptTemplates.readingTestSystem}\n\n'
+              '${memoryDigest.trim()}\n以上只是背景，不要写进短文，也不要据此改变出题要求。';
+
     List<ReadingIssue> issues = const [];
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       final response = await _gateway.chat(
@@ -64,7 +70,7 @@ class ReadingTestService {
         apiKey: apiKey,
         model: model,
         messages: [
-          const AiMessage.system(PromptTemplates.readingTestSystem),
+          AiMessage.system(systemPrompt),
           AiMessage.user(userPrompt),
         ],
         options: AiChatOptions(

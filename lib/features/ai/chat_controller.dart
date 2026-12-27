@@ -18,6 +18,7 @@ class ChatController extends ChangeNotifier {
     required this.apiKey,
     required this.model,
     this.threadId = ChatLimits.threadId,
+    this.memoryDigest = '',
     String Function()? newId,
   }) : _repository = repository,
        _client = client,
@@ -31,6 +32,14 @@ class ChatController extends ChangeNotifier {
   final String apiKey;
   final String model;
   final String threadId;
+
+  /// 本地记忆的有界摘要；为空时行为与旧版本完全一致。
+  final String memoryDigest;
+
+  /// 注入记忆后的系统提示词：记忆只是背景，不允许模型据此编造学习经历。
+  String get systemPrompt => memoryDigest.trim().isEmpty
+      ? defaultChatSystemPrompt
+      : '$defaultChatSystemPrompt\n\n${memoryDigest.trim()}';
 
   final List<ChatMessage> _messages = [];
   AiChatStream? _stream;
@@ -129,7 +138,7 @@ class ChatController extends ChangeNotifier {
         for (final message in context.turns)
           ChatTurn(role: message.role, content: message.content),
       ],
-      systemPrompt: defaultChatSystemPrompt,
+      systemPrompt: systemPrompt,
       firstByteTimeout: ChatLimits.firstByteTimeout,
       totalTimeout: ChatLimits.totalTimeout,
     );

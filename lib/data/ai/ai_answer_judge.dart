@@ -3,6 +3,7 @@ import '../../domain/study/ai_judge.dart';
 import '../../domain/study/question_policy.dart';
 import 'ai_gateway.dart';
 import 'ai_json_parser.dart';
+import 'ai_memory_service.dart';
 import 'prompt_templates.dart';
 
 /// 造句 / 中译英的 AI 判分实现。
@@ -13,12 +14,15 @@ class AiAnswerJudgeGateway implements AiAnswerJudge {
   AiAnswerJudgeGateway({
     required AiProviderRepository providers,
     AiGateway? gateway,
+    AiMemoryService? memory,
     this.timeout = const Duration(seconds: 45),
   })  : _providers = providers,
-        _gateway = gateway ?? AiGateway(maxAttempts: 1);
+        _gateway = gateway ?? AiGateway(maxAttempts: 1),
+        _memory = memory;
 
   final AiProviderRepository _providers;
   final AiGateway _gateway;
+  final AiMemoryService? _memory;
   final Duration timeout;
 
   @override
@@ -55,12 +59,19 @@ class AiAnswerJudgeGateway implements AiAnswerJudge {
       );
     }
 
+    // 判分只需要词本身；记忆摘要只作为「这位学习者近期在练什么」的背景，
+    // 有界注入，没有可用记忆时保持原提示词。合成一条 system 消息，
+    // 兼容只接受单条 system 的服务商。
+    final memoryDigest = await _memory?.digest() ?? '';
+    final systemPrompt = memoryDigest.trim().isEmpty
+        ? PromptTemplates.answerJudgeSystem
+        : '${PromptTemplates.answerJudgeSystem}\n\n${memoryDigest.trim()}';
     final response = await _gateway.chat(
       baseUrl: config.baseUrl,
       apiKey: apiKey,
       model: config.model,
       messages: [
-        const AiMessage.system(PromptTemplates.answerJudgeSystem),
+        AiMessage.system(systemPrompt),
         AiMessage.user(
           PromptTemplates.answerJudgeUser(
             task: type == QuestionType.translation ? '中译英' : '用给定单词造句',

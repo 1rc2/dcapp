@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/ai/ai_analysis_page.dart';
 import '../features/ai/ai_config_page.dart';
 import '../features/ai/ai_home_page.dart';
+import '../features/ai/ai_memory_page.dart';
 import '../features/ai/chat_page.dart';
 import '../features/ai/reading_test_page.dart';
 import '../features/books/book_detail_page.dart';
@@ -79,6 +81,15 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => ReadingTestPage(
           bookId: state.uri.queryParameters['bookId'],
         ),
+      ),
+      // 0.16 AI 分析：本地统计 + 建议历史 + 本地记忆。
+      GoRoute(
+        path: '/ai/analysis',
+        builder: (context, state) => const AiAnalysisPage(),
+      ),
+      GoRoute(
+        path: '/ai/memory',
+        builder: (context, state) => const AiMemoryPage(),
       ),
       GoRoute(
         path: '/settings/learning',

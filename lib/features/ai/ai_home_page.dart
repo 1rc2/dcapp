@@ -31,6 +31,15 @@ class AiHomePage extends ConsumerWidget {
             _StatusCard(availability: value),
             const SizedBox(height: 16),
             _EntryCard(
+              icon: Icons.insights_outlined,
+              title: 'AI 分析',
+              subtitle: '真实用时、题型正确率与计划进度（本地统计）；'
+                  '配置 AI 后附加诊断、薄弱项与节奏建议，可导出。',
+              ready: value.ready,
+              onTap: () => context.push('/ai/analysis'),
+            ),
+            const SizedBox(height: 12),
+            _EntryCard(
               icon: Icons.forum_outlined,
               title: 'AI 对话',
               subtitle: value.ready

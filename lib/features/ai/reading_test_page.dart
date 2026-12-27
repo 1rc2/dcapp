@@ -131,6 +131,7 @@ class _ReadingTestPageState extends ConsumerState<ReadingTestPage> {
       }
 
       final stopwatch = Stopwatch()..start();
+      final memoryDigest = await ref.read(aiMemoryServiceProvider).digest();
       final generation = await ref
           .read(readingTestServiceProvider)
           .generate(
@@ -139,6 +140,7 @@ class _ReadingTestPageState extends ConsumerState<ReadingTestPage> {
             model: config.model,
             words: words,
             difficulty: _difficulty,
+            memoryDigest: memoryDigest,
           );
       stopwatch.stop();
       if (!mounted) return;
