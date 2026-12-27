@@ -1,6 +1,7 @@
 import '../../core/ids.dart';
 import '../../core/study_day.dart';
 import '../../domain/repositories/repositories.dart';
+import '../../domain/study/review_source.dart';
 import '../db/app_database.dart';
 
 /// 复习流水仓储：统计、打卡、AI 诊断的数据源。
@@ -26,6 +27,7 @@ class SqliteReviewRepository implements ReviewRepository {
     required bool isNew,
     required Duration elapsed,
     required DateTime reviewedAt,
+    ReviewSource source = ReviewSource.study,
   }) async {
     final db = await _database.database;
     await db.insert('review_log', {
@@ -39,6 +41,7 @@ class SqliteReviewRepository implements ReviewRepository {
       'duration_ms': elapsed.inMilliseconds,
       'reviewed_day': studyDayKey(reviewedAt, dayStartHour: dayStartHour),
       'created_at': reviewedAt.millisecondsSinceEpoch,
+      'source': source.dbValue,
     });
   }
 
@@ -80,8 +83,9 @@ class SqliteReviewRepository implements ReviewRepository {
     final toKey = studyDayKey(to, dayStartHour: dayStartHour);
     final rows = await db.rawQuery(
       '''SELECT reviewed_day AS day,
-                SUM(is_new) AS new_words,
-                COUNT(*) AS reviews,
+                SUM(CASE WHEN source = 'study' THEN is_new ELSE 0 END) AS new_words,
+                SUM(CASE WHEN source = 'study' THEN 1 ELSE 0 END) AS reviews,
+                SUM(CASE WHEN source = 'wrong_book' THEN 1 ELSE 0 END) AS retrain,
                 SUM(CASE WHEN is_correct = 0 THEN 1 ELSE 0 END) AS wrong
          FROM review_log
          WHERE reviewed_day BETWEEN ? AND ?
@@ -96,6 +100,7 @@ class SqliteReviewRepository implements ReviewRepository {
               newWords: (row['new_words'] as num?)?.toInt() ?? 0,
               reviews: (row['reviews'] as num?)?.toInt() ?? 0,
               wrong: (row['wrong'] as num?)?.toInt() ?? 0,
+              retrain: (row['retrain'] as num?)?.toInt() ?? 0,
             ))
         .toList(growable: false);
   }

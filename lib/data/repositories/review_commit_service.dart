@@ -4,6 +4,7 @@ import '../../core/study_day.dart';
 import '../../domain/entities/word_item.dart';
 import '../../domain/srs/sm2.dart';
 import '../../domain/study/review_committer.dart';
+import '../../domain/study/review_source.dart';
 import '../../domain/study/study_session.dart';
 import '../db/app_database.dart';
 
@@ -45,6 +46,7 @@ class ReviewCommitService implements ReviewCommitter {
     int? qValue,
     bool usedHint = false,
     int? ladderIndex,
+    ReviewSource source = ReviewSource.study,
   }) async {
     // 0.6：q 只来自三档自评；这里不再按时长兜底（AC-2310）。
     // 调用方没给档位时按「答对=认识 / 答错=忘记」处理。
@@ -190,6 +192,7 @@ class ReviewCommitService implements ReviewCommitter {
         'q_value': qValue ?? quality,
         'used_hint': usedHint ? 1 : 0,
         'ladder_index': ladderIndex,
+        'source': source.dbValue,
       });
       await txn.update(
         'word_item',

@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import '../entities/word_item.dart';
 import '../settings/learning_preferences.dart';
 
+import 'cloze.dart';
 import 'question_policy.dart';
+import 'session_progress.dart';
 import 'study_session.dart';
 
 /// 重复阶梯参数（07 文档 §1.2，P0 固定常量）。
@@ -77,10 +79,41 @@ class RepetitionSession {
     this.settings = RepetitionSettings.defaults,
     this.preferences = LearningPreferences.defaults,
     this.speechAvailable = false,
+    this.clozeSentences = const {},
+    this.translationSentences = const {},
   }) : _queue = List<StudyCard>.of(cards) {
     for (final card in _queue) {
       _runs.putIfAbsent(card.item.id, _WordRun.new);
       _itemsById.putIfAbsent(card.item.id, () => card.item);
+    }
+  }
+
+  /// 0.15 断点续做：用持久化的队列、游标与每词进度重建本局。
+  ///
+  /// 已结算的词带着 `settled` 标记恢复，不会再结算一次；
+  /// [answeredSlots] 指向 [cards] 下标，用于恢复「已答第几题」与小结。
+  RepetitionSession.restore({
+    required List<StudyCard> cards,
+    required int cursor,
+    required Map<String, WordRunState> runs,
+    required List<int> answeredSlots,
+    this.settings = RepetitionSettings.defaults,
+    this.preferences = LearningPreferences.defaults,
+    this.speechAvailable = false,
+    this.clozeSentences = const {},
+    this.translationSentences = const {},
+  })  : _queue = List<StudyCard>.of(cards),
+        _cursor = cursor.clamp(0, cards.length) {
+    for (final card in _queue) {
+      _itemsById.putIfAbsent(card.item.id, () => card.item);
+    }
+    for (final entry in runs.entries) {
+      _runs[entry.key] = _WordRun.fromState(entry.value);
+    }
+    for (final slot in answeredSlots) {
+      if (slot < 0 || slot >= _queue.length) continue;
+      _answeredIndices.add(slot);
+      _answeredCards.add(_queue[slot]);
     }
   }
 
@@ -91,6 +124,12 @@ class RepetitionSession {
 
   /// 回炉卡选听音题型时需要知道设备到底有没有语音。
   final bool speechAvailable;
+
+  /// 0.15 例句表：wordKey → 英文例句（回炉卡重建挖空题时要用）。
+  final Map<String, String> clozeSentences;
+
+  /// 0.15 中译英来源：wordKey → 中文例句。
+  final Map<String, String> translationSentences;
 
   final List<StudyCard> _queue;
   final Map<String, _WordRun> _runs = {};
@@ -140,6 +179,9 @@ class RepetitionSession {
 
   StudyCard? get current => _cursor >= _queue.length ? null : _queue[_cursor];
   bool get isFinished => current == null;
+
+  /// 当前题号（断点续做保存用）。
+  int get cursor => _cursor;
 
   bool hasAnsweredSlot(int index) => _answeredIndices.contains(index);
 
@@ -230,24 +272,91 @@ class RepetitionSession {
   StudyCard _buildReplayCard(StudyCard answered) {
     final type = _fallbackType(answered);
     final occurrence = answered.occurrence + 1;
-    if (type == QuestionType.judge) {
-      final judge = _buildJudge(answered.item, _itemsById.values.toList(), occurrence);
-      return StudyCard(
-        item: answered.item,
-        type: type,
-        isNew: answered.isNew,
-        occurrence: occurrence,
-        judgePairCorrect: judge.paired,
-        judgeDefinitionText: judge.text,
-        isReplay: true,
-      );
-    }
-    return StudyCard(
-      item: answered.item,
+    return _buildCard(
+      answered.item,
       type: type,
       isNew: answered.isNew,
       occurrence: occurrence,
+      pool: _itemsById.values.toList(),
       isReplay: true,
+    );
+  }
+
+  /// 造一张卡：判断题要带配对的释义，挖空题要带挖空后的例句。
+  StudyCard _buildCard(
+    WordItem item, {
+    required QuestionType type,
+    required bool isNew,
+    required int occurrence,
+    required List<WordItem> pool,
+    bool isReplay = false,
+  }) {
+    if (type == QuestionType.judge) {
+      final judge = _buildJudge(item, pool, occurrence);
+      return StudyCard(
+        item: item,
+        type: type,
+        isNew: isNew,
+        occurrence: occurrence,
+        judgePairCorrect: judge.paired,
+        judgeDefinitionText: judge.text,
+        isReplay: isReplay,
+      );
+    }
+    if (type == QuestionType.cloze) {
+      final source = clozeSentences[item.wordKey];
+      final blanked = source == null ? null : buildClozeSentence(source, item.word);
+      if (blanked != null) {
+        return StudyCard(
+          item: item,
+          type: type,
+          isNew: isNew,
+          occurrence: occurrence,
+          isReplay: isReplay,
+          clozeText: blanked,
+          clozeSourceText: source,
+        );
+      }
+      // 例句在入队后被删/挖不出空：退回拼写或判断，绝不出一张空白的题。
+      return _buildCard(
+        item,
+        type: _spellingAvailable(preferences, isNew)
+            ? QuestionType.spelling
+            : QuestionType.judge,
+        isNew: isNew,
+        occurrence: occurrence,
+        pool: pool,
+        isReplay: isReplay,
+      );
+    }
+    if (type == QuestionType.translation) {
+      final source = translationSentences[item.wordKey];
+      if (source != null && source.trim().isNotEmpty) {
+        return StudyCard(
+          item: item,
+          type: type,
+          isNew: isNew,
+          occurrence: occurrence,
+          isReplay: isReplay,
+          aiSourceText: source,
+        );
+      }
+      // 没有中文例句就退回造句（同样依赖 AI，但只需要释义）。
+      return _buildCard(
+        item,
+        type: QuestionType.sentenceMaking,
+        isNew: isNew,
+        occurrence: occurrence,
+        pool: pool,
+        isReplay: isReplay,
+      );
+    }
+    return StudyCard(
+      item: item,
+      type: type,
+      isNew: isNew,
+      occurrence: occurrence,
+      isReplay: isReplay,
     );
   }
 
@@ -273,6 +382,9 @@ class RepetitionSession {
       preferences: preferences,
       speechAvailable: speechAvailable,
       isNew: answered.isNew,
+      clozeSentences: clozeSentences,
+      translationSentences: translationSentences,
+      seed: answered.occurrence + 1,
     );
     if (produce != answered.type) return produce;
     // 词量够才敢出选择题：否则选项凑不出干扰项，反而变成「只有一个选项」。
@@ -289,6 +401,17 @@ class RepetitionSession {
   }
 
   List<StudyCard> get answeredCards => List.unmodifiable(_answeredCards);
+
+  /// 已作答的题号（队列下标），用于断点续做。
+  List<int> get answeredSlots {
+    final slots = _answeredIndices.toList()..sort();
+    return List<int>.unmodifiable(slots);
+  }
+
+  /// 导出每词进度（断点续做用）。
+  Map<String, WordRunState> exportRuns() => {
+        for (final entry in _runs.entries) entry.key: entry.value.toState(),
+      };
 }
 
 class _WordRun {
@@ -303,19 +426,44 @@ class _WordRun {
 
   /// 被斩词从本局移除：不算结算，也不写调度。
   bool dropped = false;
+
+  WordRunState toState() => WordRunState(
+        answered: answered,
+        attempts: attempts,
+        wrongCount: wrongCount,
+        worst: worst,
+        replayUsed: replayUsed,
+        settled: settled,
+        dropped: dropped,
+      );
+
+  static _WordRun fromState(WordRunState state) => _WordRun()
+    ..answered = state.answered
+    ..attempts = state.attempts
+    ..wrongCount = state.wrongCount
+    ..worst = state.worst
+    ..replayUsed = state.replayUsed
+    ..settled = state.settled
+    ..dropped = state.dropped;
 }
 
 /// 按「阶梯 + 最小间隔」生成一局的题卡。
 ///
 /// 题型池与保底规则见 10 文档 §4：en2def / def2en / listen2def / spell /
-/// listen_spell / judge（锁定）。词池小于「选项数」时选择题凑不出干扰项，
-/// 降级为判断题；只有 1 个词时允许连续，不崩溃。
+/// listen_spell / cloze / sentence / translate / judge（锁定）。
+/// 词池小于「选项数」时选择题凑不出干扰项，降级为判断题；只有 1 个词时允许连续，不崩溃。
+///
+/// [clozeSentences] / [translationSentences] 是「wordKey → 例句」；
+/// 只有真的能挖出空的词才会排填空题，缺例句的词照常出其它题型，
+/// 不减少题量、也不会卡住。
 List<StudyCard> buildRepetitionQueue({
   required List<WordItem> newWords,
   required List<WordItem> dueWords,
   required bool speechAvailable,
   LearningPreferences preferences = LearningPreferences.defaults,
   RepetitionSettings settings = RepetitionSettings.defaults,
+  Map<String, String> clozeSentences = const {},
+  Map<String, String> translationSentences = const {},
   math.Random? random,
 }) {
   final rng = random ?? math.Random();
@@ -332,7 +480,7 @@ List<StudyCard> buildRepetitionQueue({
 
   final perWord = <String, List<StudyCard>>{};
   final slots = <StudyCard>[];
-  for (final item in orderedNew) {
+  for (final (index, item) in orderedNew.indexed) {
     perWord[item.id] = _ladderFor(
       item,
       repetitions: settings.newWordRepetitions,
@@ -341,9 +489,12 @@ List<StudyCard> buildRepetitionQueue({
       speechAvailable: speechAvailable,
       preferences: preferences,
       smallPool: smallPool,
+      wordIndex: index,
+      clozeSentences: clozeSentences,
+      translationSentences: translationSentences,
     );
   }
-  for (final item in orderedDue) {
+  for (final (index, item) in orderedDue.indexed) {
     if (perWord.containsKey(item.id)) continue;
     perWord[item.id] = _ladderFor(
       item,
@@ -353,6 +504,9 @@ List<StudyCard> buildRepetitionQueue({
       speechAvailable: speechAvailable,
       preferences: preferences,
       smallPool: smallPool,
+      wordIndex: orderedNew.length + index,
+      clozeSentences: clozeSentences,
+      translationSentences: translationSentences,
     );
   }
 
@@ -402,6 +556,9 @@ List<StudyCard> _ladderFor(
   required bool speechAvailable,
   required LearningPreferences preferences,
   required bool smallPool,
+  int wordIndex = 0,
+  Map<String, String> clozeSentences = const {},
+  Map<String, String> translationSentences = const {},
 }) {
   final types = <QuestionType>[];
   if (smallPool) {
@@ -430,6 +587,9 @@ List<StudyCard> _ladderFor(
           preferences: preferences,
           speechAvailable: speechAvailable,
           isNew: isNew,
+          clozeSentences: clozeSentences,
+          translationSentences: translationSentences,
+          seed: wordIndex + i,
         ),
       );
     }
@@ -447,6 +607,9 @@ List<StudyCard> _ladderFor(
         item,
         preferences: preferences,
         speechAvailable: speechAvailable,
+        clozeSentences: clozeSentences,
+        translationSentences: translationSentences,
+        seed: i,
       );
       types.add(
         produce ??
@@ -479,6 +642,14 @@ List<StudyCard> _ladderFor(
     final type = types[occurrence];
     final judge =
         type == QuestionType.judge ? _buildJudge(item, pool, occurrence) : null;
+    final clozeSource =
+        type == QuestionType.cloze ? clozeSentences[item.wordKey] : null;
+    final clozeText = clozeSource == null
+        ? null
+        : buildClozeSentence(clozeSource, item.word);
+    final aiSource = type == QuestionType.translation
+        ? translationSentences[item.wordKey]
+        : null;
     cards.add(
       StudyCard(
         item: item,
@@ -487,6 +658,9 @@ List<StudyCard> _ladderFor(
         occurrence: occurrence,
         judgePairCorrect: judge?.paired ?? true,
         judgeDefinitionText: judge?.text,
+        clozeText: clozeText,
+        clozeSourceText: clozeText == null ? null : clozeSource,
+        aiSourceText: aiSource,
       ),
     );
   }
@@ -511,14 +685,49 @@ QuestionType _recallType(
       : QuestionType.definitionToWord;
 }
 
-/// 产出档：拼写 / 听音拼写轮换；不可用时判断题兜底。
+/// 产出档：拼写 / 听音拼写 / 例句填空 / 造句 / 中译英 里按词与阶梯轮换。
+///
+/// 保底语义保持不变：一个可用的产出题型都没有时用判断题兜底；
+/// 缺例句的词只是不进填空/中译英，不影响其它题型与题量。
 QuestionType _produceType(
   WordItem item, {
   required LearningPreferences preferences,
   required bool speechAvailable,
   required bool isNew,
+  Map<String, String> clozeSentences = const {},
+  Map<String, String> translationSentences = const {},
+  int seed = 0,
 }) {
-  if (!_spellingAvailable(preferences, isNew)) return QuestionType.judge;
+  final pool = <QuestionType>[
+    if (_spellingAvailable(preferences, isNew))
+      _spellingProduceType(
+        item,
+        preferences: preferences,
+        speechAvailable: speechAvailable,
+      ),
+    if (preferences.cloze &&
+        buildClozeSentence(clozeSentences[item.wordKey] ?? '', item.word) != null)
+      QuestionType.cloze,
+    // 中译英比造句更具体（还要求有中文例句），排前面优先轮换到。
+    if (preferences.translation &&
+        (translationSentences[item.wordKey]?.trim().isNotEmpty ?? false))
+      QuestionType.translation,
+    if (preferences.sentenceMaking) QuestionType.sentenceMaking,
+  ];
+  if (pool.isEmpty) return QuestionType.judge;
+  if (pool.length == 1) return pool.first;
+  // 按「词序 + 阶梯次数」轮换，保证同一局可复现，且同一批词里各种产出题型
+  // 都能被排到（不会因为 hashCode 集中在同一类）。
+  final index = seed.abs() % pool.length;
+  return pool[index];
+}
+
+/// 拼写类的产出题型（拼写 / 听音拼写），两者不可用时返回拼写。
+QuestionType _spellingProduceType(
+  WordItem item, {
+  required LearningPreferences preferences,
+  required bool speechAvailable,
+}) {
   final spellOn = preferences.spell;
   final listenOn = preferences.effectiveListenSpell && speechAvailable;
   if (spellOn && listenOn) {
@@ -534,13 +743,24 @@ QuestionType? _reviewProduceType(
   WordItem item, {
   required LearningPreferences preferences,
   required bool speechAvailable,
+  Map<String, String> clozeSentences = const {},
+  Map<String, String> translationSentences = const {},
+  int seed = 0,
 }) {
-  if (_spellingAvailable(preferences, false)) {
+  final hasCloze = preferences.cloze &&
+      buildClozeSentence(clozeSentences[item.wordKey] ?? '', item.word) != null;
+  final hasAi = preferences.sentenceMaking ||
+      (preferences.translation &&
+          (translationSentences[item.wordKey]?.trim().isNotEmpty ?? false));
+  if (_spellingAvailable(preferences, false) || hasCloze || hasAi) {
     return _produceType(
       item,
       preferences: preferences,
       speechAvailable: speechAvailable,
       isNew: false,
+      clozeSentences: clozeSentences,
+      translationSentences: translationSentences,
+      seed: seed,
     );
   }
   // 拼写范围=仅新词：复习词不考拼写，但保留 2 次回忆，题量不缩水。
@@ -571,6 +791,10 @@ QuestionType _alternateType(
     QuestionType.spelling => QuestionType.judge,
     QuestionType.listenSpelling => QuestionType.spelling,
     QuestionType.judge => QuestionType.spelling,
+    // 0.15：填空与 AI 题相邻重复时退到判断，绝不出空题面/无法判分的题。
+    QuestionType.cloze => QuestionType.judge,
+    QuestionType.sentenceMaking => QuestionType.judge,
+    QuestionType.translation => QuestionType.judge,
     _ => type,
   };
 }

@@ -92,6 +92,8 @@ class _QuizPageState extends ConsumerState<QuizPage>
           ),
         );
         if (resume == false && mounted) {
+          await _controller.discardProgress();
+          if (!mounted) return;
           _invalidateOverview();
           context.go('/plan');
         }
@@ -155,6 +157,9 @@ class _QuizPageState extends ConsumerState<QuizPage>
       ),
     );
     if (leave == true && mounted) {
+      // 用户主动结束本局：清掉断点，下次重新按当前计划开局。
+      await _controller.discardProgress();
+      if (!mounted) return;
       _invalidateOverview();
       context.go('/plan');
     }
@@ -281,6 +286,18 @@ class _QuizPageState extends ConsumerState<QuizPage>
             message: controller.speechNotice!,
             severity: NoticeSeverity.info,
           ),
+        if (controller.aiNotice != null)
+          NoticeBar(
+            key: const ValueKey('ai-notice'),
+            message: controller.aiNotice!,
+            severity: NoticeSeverity.info,
+          ),
+        if (controller.resumeNotice != null)
+          NoticeBar(
+            key: const ValueKey('resume-notice'),
+            message: controller.resumeNotice!,
+            severity: NoticeSeverity.info,
+          ),
         if (controller.truncationNotice != null)
           NoticeBar(
             message: controller.truncationNotice!,
@@ -326,6 +343,16 @@ class _QuizPageState extends ConsumerState<QuizPage>
         else if (controller.isSpelling)
           _SpellingInput(
             key: ValueKey('spell-${controller.displayCard?.item.id}'),
+            controller: controller,
+          )
+        else if (controller.isCloze)
+          _ClozeInput(
+            key: ValueKey('cloze-${controller.displayCard?.item.id}'),
+            controller: controller,
+          )
+        else if (controller.isAiJudged)
+          _AiAnswerInput(
+            key: ValueKey('ai-${controller.displayCard?.item.id}'),
             controller: controller,
           )
         else
@@ -495,20 +522,11 @@ class _QuestionContent extends StatelessWidget {
             '听发音，拼出这个单词',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
-          if (controller.spellingHintShown) ...[
-            const SizedBox(height: 6),
-            Text(
-              '首字母 ${card.item.word.isEmpty ? '' : card.item.word.substring(0, 1)} · '
-              '${card.item.word.length} 个字母（这题最高记为「模糊」）',
-              style: TextStyle(fontSize: 12, color: scheme.primary),
-            ),
-          ],
         ],
       );
     }
     if (card.type == QuestionType.spelling) {
       final text = card.item.primaryDefinition?.text ?? '';
-      final word = card.item.word;
       return Column(
         children: [
           Text(
@@ -528,21 +546,92 @@ class _QuestionContent extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  controller.spellingHintShown
-                      ? '看释义拼出单词 · 首字母 '
-                          '${word.isEmpty ? '' : word.substring(0, 1)} · '
-                          '${word.length} 个字母（这题最高记为「模糊」）'
-                      : '看释义拼出单词',
+                  '看释义拼出单词',
                   style: TextStyle(
                     fontSize: 12,
-                    color: controller.spellingHintShown
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ),
               _SpeakButton(controller: controller),
             ],
+          ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.cloze) {
+      return Column(
+        children: [
+          Text(
+            card.clozeText ?? '',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 19,
+              height: 1.6,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  '补全例句里缺少的单词',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              _SpeakButton(controller: controller),
+            ],
+          ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.sentenceMaking) {
+      return Column(
+        children: [
+          Text(
+            card.item.word,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700),
+          ),
+          if (card.item.primaryDefinition != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              card.item.primaryDefinition!.text,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text(
+            '用这个单词写一个英文句子（AI 判分）',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      );
+    }
+    if (card.type == QuestionType.translation) {
+      return Column(
+        children: [
+          Text(
+            card.aiSourceText ?? '',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 19,
+              height: 1.6,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '把这个句子译成英文（AI 判分）',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
       );
@@ -817,6 +906,7 @@ class _SpellingInputState extends State<_SpellingInput> {
   @override
   Widget build(BuildContext context) {
     final canAnswer = widget.controller.canAnswer;
+    final scheme = Theme.of(context).colorScheme;
     return Column(
       children: [
         TextField(
@@ -837,6 +927,29 @@ class _SpellingInputState extends State<_SpellingInput> {
             border: OutlineInputBorder(),
           ),
         ),
+        // 提示按需触发：点了才出，且本词这次最高记「模糊」。
+        if (canAnswer && widget.controller.spellingHintAllowed && !widget.controller.spellingHintOpen)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('spelling-hint-button'),
+              onPressed: widget.controller.revealSpellingHint,
+              icon: const Icon(Icons.lightbulb_outline, size: 18),
+              label: const Text('提示'),
+            ),
+          ),
+        if (widget.controller.spellingHintOpen)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '${widget.controller.spellingHintText}（这题最高记为「模糊」）',
+                key: const ValueKey('spelling-hint-text'),
+                style: TextStyle(fontSize: 12, color: scheme.primary),
+              ),
+            ),
+          ),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
@@ -844,6 +957,153 @@ class _SpellingInputState extends State<_SpellingInput> {
             onPressed: canAnswer ? _submit : null,
             child: const Text('提交'),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 例句填空：填缺少的单词，离线判分。
+class _ClozeInput extends StatefulWidget {
+  const _ClozeInput({super.key, required this.controller});
+
+  final QuizController controller;
+
+  @override
+  State<_ClozeInput> createState() => _ClozeInputState();
+}
+
+class _ClozeInputState extends State<_ClozeInput> {
+  final TextEditingController _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _text.text.trim();
+    if (value.isEmpty) return;
+    widget.controller.submitCloze(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canAnswer = widget.controller.canAnswer;
+    return Column(
+      children: [
+        TextField(
+          controller: _text,
+          enabled: canAnswer,
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          textCapitalization: TextCapitalization.none,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _submit(),
+          decoration: const InputDecoration(
+            labelText: '补全单词',
+            hintText: '大小写、首尾空格不影响判分',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: canAnswer ? _submit : null,
+            child: const Text('提交'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 造句 / 中译英：答案交给 AI 判分；失败时给「重试」与「跳过本词」。
+class _AiAnswerInput extends StatefulWidget {
+  const _AiAnswerInput({super.key, required this.controller});
+
+  final QuizController controller;
+
+  @override
+  State<_AiAnswerInput> createState() => _AiAnswerInputState();
+}
+
+class _AiAnswerInputState extends State<_AiAnswerInput> {
+  final TextEditingController _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _text.text.trim();
+    if (value.isEmpty) return;
+    widget.controller.submitAiAnswer(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final canAnswer = controller.canAnswer && !controller.aiJudging;
+    return Column(
+      children: [
+        TextField(
+          controller: _text,
+          enabled: canAnswer,
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          minLines: 2,
+          maxLines: 4,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            labelText: controller.displayCard?.type == QuestionType.translation
+                ? '英文译文'
+                : '英文句子',
+            hintText: '写完提交，由 AI 判分（需要已配置 AI）',
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (controller.aiJudging)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 8),
+                Text('AI 正在判分…', style: TextStyle(fontSize: 12)),
+              ],
+            ),
+          ),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: canAnswer ? _submit : null,
+                child: const Text('提交'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              key: const ValueKey('ai-skip-word'),
+              onPressed: controller.aiJudging
+                  ? null
+                  : () => unawaited(controller.abandonCurrentWord()),
+              child: const Text('跳过本词'),
+            ),
+          ],
         ),
       ],
     );
@@ -952,10 +1212,20 @@ class _FeedbackPanel extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           _DefinitionBlock(text: primary?.text ?? ''),
-          if (controller.spellingHintShown && isSpellingQuestion) ...[
+          if (isSpellingQuestion &&
+              card != null &&
+              controller.spellingHintUsedFor(card.item.id)) ...[
             const SizedBox(height: 4),
             const Text(
-              '已显示首字母提示，这题最高记为「模糊」。',
+              '这个单词本局用过提示，这次最高记为「模糊」。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+          if (isSpellingQuestion && controller.lastFormatMismatch) ...[
+            const SizedBox(height: 4),
+            const Text(
+              '拼写只差连字符/空格写法，算近似正确，记「模糊」。',
+              key: ValueKey('spelling-format-mismatch'),
               style: TextStyle(fontSize: 12),
             ),
           ],
@@ -973,6 +1243,25 @@ class _FeedbackPanel extends StatelessWidget {
               card!.judgePairCorrect
                   ? '这条释义确实属于「${card.item.word}」。'
                   : '这条释义不是「${card.item.word}」的释义。',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+          if (card?.type == QuestionType.cloze &&
+              (card?.clozeSourceText?.isNotEmpty ?? false)) ...[
+            const SizedBox(height: 4),
+            Text(
+              '原句：${card!.clozeSourceText}',
+              key: const ValueKey('cloze-source'),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+          if ((card?.type == QuestionType.sentenceMaking ||
+                  card?.type == QuestionType.translation) &&
+              controller.aiJudgeReason != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'AI 点评：${controller.aiJudgeReason}',
+              key: const ValueKey('ai-judge-reason'),
               style: const TextStyle(fontSize: 12),
             ),
           ],

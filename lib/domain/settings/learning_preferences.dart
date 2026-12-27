@@ -126,6 +126,9 @@ class LearningPreferences {
     this.listen2def = true,
     this.spell = true,
     this.listenSpell = false,
+    this.cloze = true,
+    this.sentenceMaking = false,
+    this.translation = false,
     this.spellScope = SpellScope.all,
     this.spellHint = false,
     this.optionCount = 4,
@@ -152,6 +155,13 @@ class LearningPreferences {
   final bool listen2def;
   final bool spell;
   final bool listenSpell;
+
+  /// 0.15 例句填空：离线可判，缺例句的词不排这道题。
+  final bool cloze;
+
+  /// 0.15 造句 / 中译英：依赖 AI 判分，默认关；无可用 AI 配置时不可选。
+  final bool sentenceMaking;
+  final bool translation;
   final SpellScope spellScope;
   final bool spellHint;
   final int optionCount;
@@ -182,9 +192,22 @@ class LearningPreferences {
         QuestionType.listenToDefinition => listen2def,
         QuestionType.spelling => spell,
         QuestionType.listenSpelling => listenSpell,
+        QuestionType.cloze => cloze,
+        QuestionType.sentenceMaking => sentenceMaking,
+        QuestionType.translation => translation,
         QuestionType.judge => true,
         _ => false,
       };
+
+  /// 依赖 AI 判分的题型（无可用配置时一律当作关闭）。
+  static bool requiresAi(QuestionType type) =>
+      type == QuestionType.sentenceMaking || type == QuestionType.translation;
+
+  /// 无 AI 可用时把这些题型关掉：题库与回炉都不能悄悄出无法判分的题。
+  LearningPreferences withoutAiQuestionTypes() => copyWith(
+        sentenceMaking: false,
+        translation: false,
+      );
 
   /// 听音题是否真正可用：总开关 + 单题型开关。
   bool get effectiveListen2def => audioQuestions && listen2def;
@@ -234,6 +257,9 @@ class LearningPreferences {
       listen2def: type == QuestionType.listenToDefinition ? on : null,
       spell: type == QuestionType.spelling ? on : null,
       listenSpell: type == QuestionType.listenSpelling ? on : null,
+      cloze: type == QuestionType.cloze ? on : null,
+      sentenceMaking: type == QuestionType.sentenceMaking ? on : null,
+      translation: type == QuestionType.translation ? on : null,
     );
   }
 
@@ -261,6 +287,9 @@ class LearningPreferences {
     bool? listen2def,
     bool? spell,
     bool? listenSpell,
+    bool? cloze,
+    bool? sentenceMaking,
+    bool? translation,
     SpellScope? spellScope,
     bool? spellHint,
     int? optionCount,
@@ -284,6 +313,9 @@ class LearningPreferences {
       listen2def: listen2def ?? this.listen2def,
       spell: spell ?? this.spell,
       listenSpell: listenSpell ?? this.listenSpell,
+      cloze: cloze ?? this.cloze,
+      sentenceMaking: sentenceMaking ?? this.sentenceMaking,
+      translation: translation ?? this.translation,
       spellScope: spellScope ?? this.spellScope,
       spellHint: spellHint ?? this.spellHint,
       optionCount: optionCount ?? this.optionCount,
@@ -311,6 +343,9 @@ class LearningPreferences {
       listen2def: _bool(row['q_listen2def'], true),
       spell: _bool(row['q_spell'], true),
       listenSpell: _bool(row['q_listen_spell'], false),
+      cloze: _bool(row['q_cloze'], true),
+      sentenceMaking: _bool(row['q_sentence'], false),
+      translation: _bool(row['q_translate'], false),
       spellScope: SpellScope.fromDb(row['spell_scope'] as String?),
       spellHint: _bool(row['spell_hint'], false),
       optionCount: optionCount == 3 ? 3 : 4,
@@ -334,6 +369,9 @@ class LearningPreferences {
         'q_listen2def': listen2def ? 1 : 0,
         'q_spell': spell ? 1 : 0,
         'q_listen_spell': listenSpell ? 1 : 0,
+        'q_cloze': cloze ? 1 : 0,
+        'q_sentence': sentenceMaking ? 1 : 0,
+        'q_translate': translation ? 1 : 0,
         'q_judge': 1,
         'spell_scope': spellScope.dbValue,
         'spell_hint': spellHint ? 1 : 0,

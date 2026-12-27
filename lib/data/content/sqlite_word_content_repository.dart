@@ -228,6 +228,37 @@ class SqliteWordContentRepository implements WordContentRepository {
   }
 
   @override
+  Future<Map<String, WordExample>> firstExamplesFor(
+    Iterable<String> wordKeys,
+  ) async {
+    final keys = wordKeys.where((key) => key.isNotEmpty).toSet().toList();
+    if (keys.isEmpty) return const {};
+    await ensureSeeded();
+    final db = await _database.database;
+    final result = <String, WordExample>{};
+    const chunk = 400;
+    for (var start = 0; start < keys.length; start += chunk) {
+      final end = start + chunk < keys.length ? start + chunk : keys.length;
+      final slice = keys.sublist(start, end);
+      final placeholders = List.filled(slice.length, '?').join(',');
+      final rows = await db.rawQuery(
+        'SELECT word_key, text_en, text_zh FROM example_sentence '
+        'WHERE word_key IN ($placeholders) AND position = 0',
+        slice,
+      );
+      for (final row in rows) {
+        final text = (row['text_en'] as String? ?? '').trim();
+        if (text.isEmpty) continue;
+        result[row['word_key'] as String] = WordExample(
+          textEn: text,
+          textZh: (row['text_zh'] as String? ?? '').trim(),
+        );
+      }
+    }
+    return result;
+  }
+
+  @override
   Future<ContentStats> stats() async {
     await ensureSeeded();
     final db = await _database.database;

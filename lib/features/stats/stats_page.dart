@@ -115,7 +115,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
               ),
               const SizedBox(height: 4),
               Text(
-                '蓝色 = 复习，绿色 = 新词',
+                '蓝色 = 复习，绿色 = 新词，灰色 = 错词重练（不占复习名额）',
                 style: TextStyle(
                   fontSize: 11,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -329,8 +329,10 @@ class _WeekChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final maxValue = days.fold<int>(
       1,
-      (max, day) =>
-          [max, day.newWords + day.reviews].reduce((a, b) => a > b ? a : b),
+      (max, day) => [
+        max,
+        day.newWords + day.reviews + day.retrain,
+      ].reduce((a, b) => a > b ? a : b),
     );
     return SizedBox(
       height: 120,
@@ -345,7 +347,7 @@ class _WeekChart extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     Text(
-                      '${day.newWords + day.reviews}',
+                      '${day.newWords + day.reviews + day.retrain}',
                       style: const TextStyle(fontSize: 10),
                     ),
                     const SizedBox(height: 2),
@@ -353,7 +355,9 @@ class _WeekChart extends StatelessWidget {
                       child: Align(
                         alignment: Alignment.bottomCenter,
                         child: Container(
-                          height: (70 * (day.newWords + day.reviews) / maxValue)
+                          height: (70 *
+                                  (day.newWords + day.reviews + day.retrain) /
+                                  maxValue)
                               .clamp(2, 70)
                               .toDouble(),
                           width: 16,
@@ -365,14 +369,29 @@ class _WeekChart extends StatelessWidget {
                           ),
                           child: Align(
                             alignment: Alignment.bottomCenter,
-                            child: Container(
-                              height: (70 * day.newWords / maxValue)
-                                  .clamp(0, 70)
-                                  .toDouble(),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF4CAF50),
-                                borderRadius: BorderRadius.circular(3),
-                              ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                // 错词重练画在新词上方，单独一段灰色。
+                                Container(
+                                  height: (70 * day.retrain / maxValue)
+                                      .clamp(0, 70)
+                                      .toDouble(),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF9E9E9E),
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                ),
+                                Container(
+                                  height: (70 * day.newWords / maxValue)
+                                      .clamp(0, 70)
+                                      .toDouble(),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF4CAF50),
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),

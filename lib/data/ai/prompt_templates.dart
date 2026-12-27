@@ -77,4 +77,28 @@ score 含义：0=完全没印象，40=见过但不熟，60=认得释义，80=能
         '单句词数上限：$sentenceWordLimit\n'
         '题目数量：$questionCount';
   }
+
+  /// 0.15 造句 / 中译英的 AI 判分。只输出一个 JSON 对象，字段固定。
+  static const String answerJudgeSystem = '''
+你是英语老师，只判断学生的答案是否可以接受。只输出一个 JSON 对象，不要输出任何解释或 Markdown 围栏：
+{"correct":true,"reason":"不超过 40 字的中文点评"}
+判定标准：
+1. 造句题：句子里正确使用了给定单词、语法可理解、意思完整即可，不要求唯一答案；
+2. 中译英题：译文与参考中文句意思一致即可，允许不同表达与近义词；
+3. 大小写、标点、冠词等小问题不单独判错；意思明显不符、没用到目标单词才判 false。
+''';
+
+  static String answerJudgeUser({
+    required String task,
+    required String word,
+    required String definition,
+    String? sourceText,
+    required String answer,
+  }) {
+    return '任务：$task\n'
+        '目标单词：$word\n'
+        '单词释义：$definition\n'
+        '${sourceText == null ? '' : '待译中文：$sourceText\n'}'
+        '学生答案：$answer';
+  }
 }

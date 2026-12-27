@@ -14,6 +14,7 @@ import '../../data/repositories/book_word_index.dart';
 import '../../data/repositories/learning_preferences_repository_sqlite.dart';
 import '../../data/repositories/review_commit_service.dart';
 import '../../data/repositories/review_repository_sqlite.dart';
+import '../../data/repositories/session_progress_store_sqlite.dart';
 import '../../data/repositories/settings_repository_sqlite.dart';
 import '../../data/repositories/study_overview_repository_sqlite.dart';
 import '../../data/repositories/test_record_repository_sqlite.dart';
@@ -30,6 +31,7 @@ import '../../domain/repositories/study_overview.dart';
 import '../../domain/search/search.dart';
 import '../../domain/settings/learning_preferences.dart';
 import '../../domain/study/review_committer.dart';
+import '../../domain/study/session_progress.dart';
 import '../../domain/study/test_records.dart';
 import '../../domain/study/vocab_estimate.dart';
 import '../../platform/secure/key_store.dart';
@@ -175,6 +177,11 @@ final reviewCommitServiceProvider = Provider<ReviewCommitter>((ref) {
     ids: ref.watch(idGeneratorProvider),
     clock: ref.watch(clockProvider),
   );
+});
+
+/// 0.15 单局断点续做：冷启动回到未结算处继续。
+final sessionProgressStoreProvider = Provider<SessionProgressStore>((ref) {
+  return SqliteSessionProgressStore(database: ref.watch(appDatabaseProvider));
 });
 
 /// 内置词库首次使用时从 asset 安装到应用支持目录（独立只读库）。

@@ -21,6 +21,7 @@ import 'package:wordbook/domain/import/import_ports.dart';
 import 'package:wordbook/domain/import/import_preview_builder.dart';
 import 'package:wordbook/domain/import/import_preview_editor.dart';
 import 'package:wordbook/domain/study/question_policy.dart';
+import 'package:wordbook/domain/study/review_source.dart';
 import 'package:wordbook/domain/study/study_session.dart';
 
 import '../../helpers/test_database.dart';
@@ -698,6 +699,80 @@ void main() {
     );
     expect(overview!.learnedTodayNew, 0);
     expect(overview.reviewedToday, 1);
+  });
+
+  test('错词本重练不占当天复习名额，统计单独记一笔重练', () async {
+    final book = await books.create(name: '错词重练');
+    await commitService.commit(
+      wordBookId: book.id,
+      preview: await previewOf('abandon|v. 放弃\nabsorb|v. 吸收\n'),
+    );
+    final all = await items.pageByBook(book.id);
+    final overviews = SqliteStudyOverviewRepository(database: fixture.database);
+
+    // 前一天把两个词都学成新词。
+    for (var i = 0; i < all.length; i++) {
+      await answerService.commitAnswer(
+        card: StudyCard(
+          item: all[i],
+          type: QuestionType.wordToDefinition,
+          isNew: true,
+        ),
+        correct: true,
+        elapsed: const Duration(seconds: 2),
+        reviewedAt: DateTime(2026, 12, 16, 10, i),
+        isNew: true,
+      );
+    }
+
+    // 次日：一个词走错词本重练，一个词走正常复习。
+    await answerService.commitAnswer(
+      card: StudyCard(
+        item: await loadItem(all[0].id),
+        type: QuestionType.spelling,
+      ),
+      correct: true,
+      elapsed: const Duration(seconds: 6),
+      reviewedAt: DateTime(2026, 12, 17, 9),
+      source: ReviewSource.wrongBook,
+    );
+    await answerService.commitAnswer(
+      card: StudyCard(
+        item: await loadItem(all[1].id),
+        type: QuestionType.definitionToWord,
+      ),
+      correct: true,
+      elapsed: const Duration(seconds: 4),
+      reviewedAt: DateTime(2026, 12, 17, 9, 5),
+    );
+
+    final overview = await overviews.bookOverview(
+      book.id,
+      now: DateTime(2026, 12, 17, 10),
+    );
+    expect(
+      overview!.reviewedToday,
+      1,
+      reason: '错词本重练不占当天复习名额，只有正常复习那一个词计入',
+    );
+
+    final counts = await reviews.dailyCounts(
+      bookId: book.id,
+      from: DateTime(2026, 12, 17, 5),
+      to: DateTime(2026, 12, 17, 23),
+    );
+    expect(counts.single.reviews, 1, reason: '正常复习次数');
+    expect(counts.single.retrain, 1, reason: '错词本重练次数单独统计');
+
+    // 流水里保留来源标记，便于以后审计/诊断。
+    final db = await fixture.database.database;
+    final logs = await db.query(
+      'review_log',
+      where: 'reviewed_day = ?',
+      whereArgs: ['2026-12-17'],
+      orderBy: 'created_at ASC',
+    );
+    expect(logs.map((row) => row['source']).toList(), ['wrong_book', 'study']);
   });
 
   test('学习日以 04:00 切分：凌晨 2 点算前一天', () async {

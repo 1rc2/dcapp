@@ -1,4 +1,5 @@
 import '../entities/word_item.dart';
+import 'review_source.dart';
 import 'study_session.dart';
 
 /// 一次作答的持久化结果。
@@ -45,5 +46,8 @@ abstract interface class ReviewCommitter {
 
     /// 该词在本局的第几次出现（1 起）。
     int? ladderIndex,
+
+    /// 0.15 流水来源：错词本重练不占当天复习名额。
+    ReviewSource source = ReviewSource.study,
   });
 }

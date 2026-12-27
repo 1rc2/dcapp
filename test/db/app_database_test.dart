@@ -23,13 +23,13 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('全新安装：直接执行当前基线，20 张表、无历史遗留列', () async {
+  test('全新安装：直接执行当前基线，21 张表、无历史遗留列', () async {
     final path = dbPath('fresh.db');
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
 
-    expect(await db.getVersion(), 15);
-    expect(schemaVersion, 15);
+    expect(await db.getVersion(), 16);
+    expect(schemaVersion, 16);
     expect(baselineSchemaVersion, 4);
 
     final tables = (await db.rawQuery(
@@ -45,6 +45,7 @@ void main() {
       'chat_message',
       'example_sentence',
       'import_session',
+      'quiz_progress',
       'reading_test_record',
       'review_log',
       'session_word_result',
@@ -86,7 +87,7 @@ void main() {
     )).map((r) => r['name']).toSet();
     expect(
       logColumns,
-      containsAll(['rating', 'q_value', 'used_hint', 'ladder_index']),
+      containsAll(['rating', 'q_value', 'used_hint', 'ladder_index', 'source']),
     );
     // v10：学习偏好单行表，默认行必须存在。
     final prefsRows = await db.query('app_settings');
@@ -106,6 +107,10 @@ void main() {
     expect(prefsRow['show_examples'], 1);
     expect(prefsRow['show_phrases'], 1);
     expect(prefsRow['show_roots'], 1);
+    // v16：例句填空默认开，两类 AI 判分题默认关。
+    expect(prefsRow['q_cloze'], 1);
+    expect(prefsRow['q_sentence'], 0);
+    expect(prefsRow['q_translate'], 0);
 
     expect(itemColumns, isNot(contains('definition')));
 
@@ -168,7 +173,7 @@ void main() {
 
     final second = AppDatabase(path: path, factory: databaseFactoryFfi);
     final reopened = await second.database;
-    expect(await reopened.getVersion(), 15);
+    expect(await reopened.getVersion(), 16);
     expect(
       Sqflite.firstIntValue(
         await reopened.rawQuery(
@@ -186,7 +191,7 @@ void main() {
     await File(path).writeAsBytes(const []);
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 15);
+    expect(await db.getVersion(), 16);
     expect(
       Sqflite.firstIntValue(
         await db.rawQuery(
@@ -229,7 +234,7 @@ void main() {
 
     await appDb.restoreBackup(backup);
     final restored = await appDb.database;
-    expect(await restored.getVersion(), 15);
+    expect(await restored.getVersion(), 16);
     expect(
       Sqflite.firstIntValue(
         await restored.rawQuery(
@@ -337,7 +342,7 @@ void main() {
     );
   });
 
-  test('v4 库增量升级到 v15：补齐列与结算/偏好/内容/测试表，旧数据保留', () async {
+  test('v4 库增量升级到 v16：补齐列与结算/偏好/内容/测试表，旧数据保留', () async {
     final path = dbPath('upgrade_v4.db');
     final raw = await databaseFactoryFfi.openDatabase(path);
     // 只造升级所需的最小 v4 结构（word_book 无 source_book_id / state）。
@@ -378,7 +383,7 @@ void main() {
 
     final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
     final db = await appDb.database;
-    expect(await db.getVersion(), 15);
+    expect(await db.getVersion(), 16);
     final row = (await db.query(
       'word_book',
       where: 'id = ?',
@@ -509,7 +514,199 @@ void main() {
     expect(oldLog['rating'], isNull, reason: '旧记录的 rating 必须保持为空');
     expect(oldLog['q_value'], isNull);
     expect(oldLog['used_hint'], 0);
-    expect(oldLog['ladder_index'], isNull);    await appDb.close();
+    expect(oldLog['ladder_index'], isNull);
+    await appDb.close();
+  });
+
+  test('v15 → v16 增量升级：新列带默认值，旧数据不丢，降级仍可写', () async {
+    final path = dbPath('upgrade_v15.db');
+    final raw = await databaseFactoryFfi.openDatabase(path);
+    // 只造 v15 已有的结构（v16 之前没有 q_cloze / q_sentence / q_translate / source）。
+    await raw.execute('''CREATE TABLE word_book (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      source_book_id TEXT,
+      edition TEXT NOT NULL DEFAULT 'full',
+      daily_new_limit INTEGER NOT NULL DEFAULT 20,
+      daily_review_limit INTEGER NOT NULL DEFAULT 60,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      deleted_at INTEGER
+    )''');
+    await raw.execute('''CREATE TABLE word_item (
+      id TEXT PRIMARY KEY,
+      word_book_id TEXT,
+      word TEXT NOT NULL,
+      word_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted_at INTEGER
+    )''');
+    await raw.execute('''CREATE TABLE word_definition (
+      id TEXT PRIMARY KEY,
+      word_item_id TEXT,
+      text TEXT,
+      source TEXT,
+      deleted_at INTEGER
+    )''');
+    await raw.execute('''CREATE TABLE review_log (
+      id            TEXT    PRIMARY KEY,
+      word_item_id  TEXT    NOT NULL,
+      word_book_id  TEXT    NOT NULL,
+      question_type TEXT    NOT NULL,
+      quality       INTEGER NOT NULL,
+      is_correct    INTEGER NOT NULL,
+      is_new        INTEGER NOT NULL DEFAULT 0,
+      duration_ms   INTEGER,
+      reviewed_day  TEXT    NOT NULL,
+      created_at    INTEGER NOT NULL,
+      rating        TEXT,
+      q_value       INTEGER,
+      used_hint     INTEGER NOT NULL DEFAULT 0,
+      ladder_index  INTEGER
+    )''');
+    await raw.execute('''CREATE TABLE app_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      pron_accent TEXT NOT NULL DEFAULT 'us',
+      auto_pron TEXT NOT NULL DEFAULT 'new',
+      speech_rate REAL NOT NULL DEFAULT 1.0,
+      audio_questions INTEGER NOT NULL DEFAULT 1,
+      q_en2def INTEGER NOT NULL DEFAULT 1,
+      q_def2en INTEGER NOT NULL DEFAULT 1,
+      q_listen2def INTEGER NOT NULL DEFAULT 1,
+      q_spell INTEGER NOT NULL DEFAULT 1,
+      q_listen_spell INTEGER NOT NULL DEFAULT 0,
+      q_judge INTEGER NOT NULL DEFAULT 1,
+      spell_scope TEXT NOT NULL DEFAULT 'all',
+      spell_hint INTEGER NOT NULL DEFAULT 0,
+      option_count INTEGER NOT NULL DEFAULT 4,
+      word_order TEXT NOT NULL DEFAULT 'book',
+      wrong_strategy TEXT NOT NULL DEFAULT 'next_review',
+      today_new_override INTEGER,
+      override_date TEXT,
+      show_examples INTEGER NOT NULL DEFAULT 1,
+      show_phrases INTEGER NOT NULL DEFAULT 1,
+      show_roots INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    )''');
+    await raw.insert('word_book', {
+      'id': 'book_v15',
+      'name': '升级前的词书',
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await raw.insert('word_item', {
+      'id': 'w_v15',
+      'word_book_id': 'book_v15',
+      'word': 'abandon',
+      'word_key': 'abandon',
+      'created_at': 1,
+      'updated_at': 1,
+    });
+    await raw.insert('word_definition', {
+      'id': 'd_v15',
+      'word_item_id': 'w_v15',
+      'text': 'v. 放弃',
+      'source': 'user_import',
+    });
+    await raw.insert('app_settings', {
+      'id': 1,
+      'spell_hint': 1,
+      'spell_scope': 'new',
+      'updated_at': '1',
+    });
+    await raw.insert('review_log', {
+      'id': 'log_v15',
+      'word_item_id': 'w_v15',
+      'word_book_id': 'book_v15',
+      'question_type': 'word_to_definition',
+      'quality': 4,
+      'is_correct': 1,
+      'is_new': 1,
+      'reviewed_day': '2026-12-16',
+      'created_at': 1,
+      'rating': 'known',
+    });
+    await raw.execute('PRAGMA user_version = 15');
+    await raw.close();
+
+    final appDb = AppDatabase(path: path, factory: databaseFactoryFfi);
+    final db = await appDb.database;
+    expect(await db.getVersion(), 16);
+
+    // 旧数据一条不丢。
+    expect(
+      Sqflite.firstIntValue(
+        await db.rawQuery("SELECT COUNT(*) FROM word_item WHERE id = 'w_v15'"),
+      ),
+      1,
+    );
+    final log = (await db.query(
+      'review_log',
+      where: 'id = ?',
+      whereArgs: ['log_v15'],
+    )).single;
+    expect(log['rating'], 'known');
+    expect(log['source'], 'study', reason: '旧流水升级后按「正常学习」归档');
+
+    // 偏好：旧值保留，新开关落默认值。
+    final prefs = (await db.query('app_settings')).single;
+    expect(prefs['spell_hint'], 1);
+    expect(prefs['spell_scope'], 'new');
+    expect(prefs['q_cloze'], 1);
+    expect(prefs['q_sentence'], 0);
+    expect(prefs['q_translate'], 0);
+
+    // 断点续做表升级后为空。
+    final progressColumns = (await db.rawQuery(
+      'PRAGMA table_info(quiz_progress)',
+    )).map((r) => r['name']).toSet();
+    expect(
+      progressColumns,
+      containsAll([
+        'book_id',
+        'mode',
+        'session_id',
+        'cursor',
+        'queue_json',
+        'runs_json',
+        'meta_json',
+      ]),
+    );
+    expect(
+      Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM quiz_progress')),
+      0,
+    );
+
+    // 「可回滚写」：旧版本不带新列也能继续写（新列有默认值 / 旧代码忽略新表）。
+    await db.insert('review_log', {
+      'id': 'log_after',
+      'word_item_id': 'w_v15',
+      'word_book_id': 'book_v15',
+      'question_type': 'spelling',
+      'quality': 3,
+      'is_correct': 1,
+      'is_new': 0,
+      'reviewed_day': '2026-12-17',
+      'created_at': 2,
+    });
+    final after = (await db.query(
+      'review_log',
+      where: 'id = ?',
+      whereArgs: ['log_after'],
+    )).single;
+    expect(after['source'], 'study');
+    await db.update(
+      'app_settings',
+      {'spell_hint': 0},
+      where: 'id = 1',
+    );
+    expect((await db.query('app_settings')).single['spell_hint'], 0);
+    await appDb.verifyIntegrity();
+    await appDb.close();
   });
 
   test('完整性检查可主动调用', () async {

@@ -109,6 +109,12 @@ abstract interface class WordContentRepository {
   /// 某个词的例句 / 词组 / 词根；没有内容返回空对象，不抛「未找到」。
   Future<WordContent> forWord(String wordKey);
 
+  /// 0.15 批量取每词第一条例句（wordKey → 例句）。
+  ///
+  /// 例句填空与中译英出题要用；没有例句的词不出现在返回里，
+  /// 调用方据此跳过这道题，不能因此少出题或卡住。
+  Future<Map<String, WordExample>> firstExamplesFor(Iterable<String> wordKeys);
+
   /// 已铺开的条数（关于页展示，也用于自检）。
   Future<ContentStats> stats();
 }
@@ -125,4 +131,12 @@ class ContentStats {
   final int roots;
 
   static const empty = ContentStats(examples: 0, phrases: 0, roots: 0);
+}
+
+/// 0.15 出题用的一条例句（每词只取第一条）。
+class WordExample {
+  const WordExample({required this.textEn, required this.textZh});
+
+  final String textEn;
+  final String textZh;
 }

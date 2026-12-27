@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/di/ai_providers.dart';
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../core/study_day.dart';
@@ -14,6 +15,8 @@ import '../../domain/srs/sm2.dart';
 import '../../domain/study/question_policy.dart';
 import '../../domain/study/quiz_plan.dart';
 import '../../domain/study/repetition_session.dart';
+import '../../domain/study/review_source.dart';
+import '../../domain/study/session_progress.dart';
 import '../../domain/study/spelling_judge.dart';
 import '../../domain/study/study_session.dart';
 import '../../platform/tts/speech_service.dart';
@@ -90,6 +93,24 @@ class QuizController extends ChangeNotifier {
   /// 0.12 积压默认顺延新词时的提示（不静默改配额）。
   String? deferNotice;
 
+  /// 0.15 冷启动恢复上一局未结算进度时的提示。
+  String? resumeNotice;
+
+  /// 0.15 AI 判分题是否真的可用（无配置时偏好里的两类题会被关掉）。
+  bool aiReady = false;
+
+  /// 0.15 造句 / 中译英正在等 AI 判分：期间不接受重复提交。
+  bool aiJudging = false;
+
+  /// 0.15 AI 判分给的一句话点评（反馈区展示）。
+  String? aiJudgeReason;
+
+  Map<String, String> _clozeSentences = const {};
+  Map<String, String> _translationSentences = const {};
+
+  /// 断点续做写库失败后不再每题重试，避免刷题被存储异常拖慢。
+  bool _progressDisabled = false;
+
   /// 本局里被斩掉的词（用于隐藏重复的「斩掉」按钮）。
   final Set<String> _cutItems = {};
 
@@ -147,6 +168,10 @@ class QuizController extends ChangeNotifier {
   bool _pendingUsedHint = false;
   bool _pendingSettles = false;
 
+  /// 拼写只差连字符/空格写法：判对但最高只能记「模糊」。
+  bool _pendingFormatMismatch = false;
+  bool lastFormatMismatch = false;
+
   bool get canAnswer => phase == QuizPhase.question && !_submitting;
 
   StudyCard? get card => session?.current;
@@ -178,10 +203,50 @@ class QuizController extends ChangeNotifier {
   bool get isAudioSpelling =>
       displayCard?.type == QuestionType.listenSpelling;
 
+  /// 0.15 例句填空。
+  bool get isCloze => displayCard?.type == QuestionType.cloze;
+
+  /// 0.15 依赖 AI 判分的题型（造句 / 中译英）。
+  bool get isAiJudged =>
+      displayCard?.type == QuestionType.sentenceMaking ||
+      displayCard?.type == QuestionType.translation;
+
+  /// 需要键盘输入的题型（拼写 / 填空 / AI 判分题）。
+  bool get needsTextInput => isSpelling || isCloze || isAiJudged;
+
   bool get isJudge => displayCard?.type == QuestionType.judge;
 
-  /// 拼写题是否展示了提示（展示即算用过，那次最高按模糊计）。
-  bool get spellingHintShown => preferences.spellHint && isSpelling;
+  /// 是否允许使用拼写提示（开关语义：允许，而不是自动显示）。
+  bool get spellingHintAllowed => preferences.spellHint && isSpelling;
+
+  /// 当前这题是否已经点开提示（每题重置）。
+  bool _spellingHintOpen = false;
+
+  bool get spellingHintOpen => _spellingHintOpen && spellingHintAllowed;
+
+  /// 本词本局是否用过提示：用过的那次最高只能记「模糊」。
+  bool spellingHintUsedFor(String itemId) => _hintUsedItems.contains(itemId);
+
+  /// 拼写提示内容：首字母 + 字母数 + 部分字母（首字母打开、其余用下划线遮住）。
+  String get spellingHintText {
+    final current = displayCard;
+    if (current == null) return '';
+    final word = current.item.word;
+    if (word.isEmpty) return '';
+    final masked = _maskSpellingHint(word);
+    return '提示：首字母 ${word.substring(0, 1)} · ${word.length} 个字母 · $masked';
+  }
+
+  /// 点「提示」：只对当前拼写题生效，且受偏好开关控制。
+  void revealSpellingHint() {
+    final current = card;
+    if (current == null || phase != QuizPhase.question) return;
+    if (!spellingHintAllowed) return;
+    if (_spellingHintOpen) return;
+    _spellingHintOpen = true;
+    _hintUsedItems.add(current.item.id);
+    _notify();
+  }
 
   /// 0.12 提示阶梯：同一个词本局答错 1 次后出提示，第 3 次是最后一次机会。
   int get currentHintLevel {
@@ -218,6 +283,18 @@ class QuizController extends ChangeNotifier {
     return trimmed.length <= 4 ? trimmed : trimmed.substring(0, 4);
   }
 
+  /// 首字母保留、其余字母用下划线遮住；≥5 个字母时额外露出最后一个字母。
+  static String _maskSpellingHint(String word) {
+    if (word.length <= 2) return word.substring(0, 1);
+    final revealLast = word.length >= 5;
+    final parts = <String>[word.substring(0, 1)];
+    for (var i = 1; i < word.length - 1; i++) {
+      parts.add('_');
+    }
+    parts.add(revealLast ? word.substring(word.length - 1) : '_');
+    return parts.join(' ');
+  }
+
   /// 反馈态可以斩掉当前词；斩词只影响队列，不写调度。
   bool get canCutCurrent =>
       displayCard != null && phase == QuizPhase.feedback;
@@ -226,8 +303,9 @@ class QuizController extends ChangeNotifier {
   bool get showRatingChoices =>
       phase == QuizPhase.feedback && _pendingCard != null && _pendingCorrect;
 
-  /// 用了拼写提示的那次「认识」置灰，最高只能记「模糊」（10 §2.1）。
-  bool get knownRatingDisabled => _pendingCard != null && _pendingUsedHint;
+  /// 用了拼写提示 / 只差连字符写法的那次「认识」置灰，最高只能记「模糊」。
+  bool get knownRatingDisabled =>
+      _pendingCard != null && (_pendingUsedHint || _pendingFormatMismatch);
 
   /// 反馈是否是「结算那次」：决定要不要显示「下次 X 天后」。
   bool get willSettle =>
@@ -263,6 +341,9 @@ class QuizController extends ChangeNotifier {
     QuestionType.listenToDefinition => '听音选义',
     QuestionType.spelling => '拼写',
     QuestionType.listenSpelling => '听音拼写',
+    QuestionType.cloze => '例句填空',
+    QuestionType.sentenceMaking => '造句',
+    QuestionType.translation => '中译英',
     QuestionType.judge => '判断配对',
     QuestionType.listening => '听音选词',
     _ => '选择题',
@@ -275,6 +356,9 @@ class QuizController extends ChangeNotifier {
       QuestionType.wordToDefinition => current.item.word,
       QuestionType.definitionToWord ||
       QuestionType.spelling => current.item.primaryDefinition?.text ?? '',
+      QuestionType.cloze => current.clozeText ?? '',
+      QuestionType.sentenceMaking => current.item.word,
+      QuestionType.translation => current.aiSourceText ?? '',
       QuestionType.listenToDefinition ||
       QuestionType.listenSpelling ||
       QuestionType.listening => '听发音，选出正确的释义',
@@ -309,6 +393,19 @@ class QuizController extends ChangeNotifier {
       }
       if (overview.stats.total == 0) {
         _fail('这本词书还没有单词。先导入一些单词再来吧。');
+        return;
+      }
+
+      // 听音与 AI 能力只取决于偏好与配置，先探测：断点续做也要用同一套题型口径。
+      await _probeSpeech();
+      await _probeAi();
+
+      // 0.15 断点续做：App 被杀过也要回到未结算处，不能因为今天的配额
+      // 已经用完而把用户挡在「今天没有要背的词」页面上。
+      if (await _tryResumeProgress(now)) {
+        phase = QuizPhase.question;
+        _notify();
+        _speakIfNeeded();
         return;
       }
 
@@ -411,12 +508,14 @@ class QuizController extends ChangeNotifier {
         return;
       }
 
-      await _probeSpeech();
+      await _loadExamples();
       final queue = buildRepetitionQueue(
         newWords: _newItems,
         dueWords: _dueItems,
         speechAvailable: speechAvailable,
         preferences: preferences,
+        clozeSentences: _clozeSentences,
+        translationSentences: _translationSentences,
       );
       if (queue.isEmpty) {
         _fail('可用单词不足，凑不出这一局。');
@@ -426,6 +525,8 @@ class QuizController extends ChangeNotifier {
         queue,
         preferences: preferences,
         speechAvailable: speechAvailable,
+        clozeSentences: _clozeSentences,
+        translationSentences: _translationSentences,
       );
       _deferredWords = math.max(0, _pool.length - session!.totalWords);
       if (_deferredWords > 0) {
@@ -499,6 +600,223 @@ class QuizController extends ChangeNotifier {
     }
   }
 
+  /// 0.15：AI 判分题只有在「配置 + Key 就绪」时才保留，否则按关处理并提示。
+  Future<void> _probeAi() async {
+    final needsAi = preferences.sentenceMaking || preferences.translation;
+    if (!needsAi) {
+      aiReady = false;
+      return;
+    }
+    try {
+      final availability = await _ref.read(aiAvailabilityProvider.future);
+      aiReady = availability.ready;
+      if (!aiReady) {
+        _aiNotice = 'AI 判分题（造句 / 中译英）需要可用的 AI 配置，这次先跳过，其它题型不受影响。';
+      }
+    } on Object {
+      aiReady = false;
+      _aiNotice = '读不到 AI 配置，这次跳过造句与中译英，其它题型不受影响。';
+    }
+    if (!aiReady) preferences = preferences.withoutAiQuestionTypes();
+  }
+
+  String? _aiNotice;
+
+  String? get aiNotice => _aiNotice;
+
+  /// 0.15：批量取例句，供例句填空与中译英出题；取不到就只出其它题型。
+  Future<void> _loadExamples() async {
+    _clozeSentences = const {};
+    _translationSentences = const {};
+    if (!preferences.cloze && !preferences.translation) return;
+    final keys = <String>{
+      for (final item in [..._newItems, ..._dueItems]) item.wordKey,
+    };
+    await _loadExamplesFor(keys);
+  }
+
+  Future<void> _loadExamplesFor(Set<String> keys) async {
+    if (keys.isEmpty) return;
+    try {
+      final examples =
+          await _ref.read(wordContentRepositoryProvider).firstExamplesFor(keys);
+      _clozeSentences = {
+        for (final entry in examples.entries) entry.key: entry.value.textEn,
+      };
+      _translationSentences = {
+        for (final entry in examples.entries)
+          if (entry.value.textZh.isNotEmpty) entry.key: entry.value.textZh,
+      };
+    } on Object {
+      _clozeSentences = const {};
+      _translationSentences = const {};
+    }
+  }
+
+  /// 0.15 断点续做：能恢复就回到上次未结算的那一题。
+  ///
+  /// 词条在两次启动之间被删/被斩时整局作废（避免队列下标错位），
+  /// 已经结算的词不会重复结算：会话里带 settled 标记，
+  /// 数据库 `session_word_result` 唯一键再兜一层。
+  Future<bool> _tryResumeProgress(DateTime now) async {
+    if (_progressDisabled) return false;
+    final store = _ref.read(sessionProgressStoreProvider);
+    final SessionProgress? progress;
+    try {
+      progress = await store.load(bookId: bookId, mode: mode.name);
+    } on Object {
+      _progressDisabled = true;
+      return false;
+    }
+    if (progress == null) return false;
+    // 上次的队列里含 AI 判分题、这次却没有可用配置：整局作废重新开局，
+    // 免得把用户卡在一道注定判不了分的题上（因为下标不能错位，不能只删卡）。
+    if (!aiReady &&
+        progress.cards.any(
+          (seed) => LearningPreferences.requiresAi(seed.type),
+        )) {
+      await store.clear(bookId: bookId, mode: mode.name);
+      return false;
+    }
+    try {
+      final repository = _ref.read(wordItemRepositoryProvider);
+      final items = <String, WordItem>{};
+      for (final seed in progress.cards) {
+        if (items.containsKey(seed.itemId)) continue;
+        final item = await repository.findById(seed.itemId);
+        if (item == null || item.isDeleted || item.isCut) {
+          await store.clear(bookId: bookId, mode: mode.name);
+          return false;
+        }
+        items[seed.itemId] = item;
+      }
+      final cards = [
+        for (final seed in progress.cards) seed.toCard(items[seed.itemId]!),
+      ];
+      if (cards.isEmpty) {
+        await store.clear(bookId: bookId, mode: mode.name);
+        return false;
+      }
+      await _loadExamplesFor({
+        for (final card in cards) card.item.wordKey,
+      });
+      session = RepetitionSession.restore(
+        cards: cards,
+        cursor: progress.cursor,
+        runs: progress.runs,
+        answeredSlots: progress.answeredSlots,
+        preferences: preferences,
+        speechAvailable: speechAvailable,
+        clozeSentences: _clozeSentences,
+        translationSentences: _translationSentences,
+      );
+      _sessionId = progress.sessionId;
+      _startedAt = progress.startedAt;
+      _pool = List.unmodifiable({
+        for (final card in cards) card.item.id: card.item,
+      }.values);
+      _hintUsedItems.addAll(progress.hintUsedItems);
+      _chosenByItem.addAll(progress.chosenByItem);
+      _elapsedByItem.addAll({
+        for (final entry in progress.elapsedMsByItem.entries)
+          entry.key: Duration(milliseconds: entry.value),
+      });
+      for (final record in progress.answers) {
+        if (record.slot < 0 || record.slot >= cards.length) continue;
+        final card = cards[record.slot];
+        _answers.add(
+          StudyAnswer(
+            card: card,
+            correct: record.correct,
+            quality: record.quality,
+            elapsed: Duration(milliseconds: record.elapsedMs),
+            timing: card.timing,
+            reviewedAt:
+                DateTime.fromMillisecondsSinceEpoch(record.reviewedAtMs),
+            rating: record.rating,
+            usedHint: record.usedHint,
+          ),
+        );
+      }
+      resumeNotice =
+          '已恢复上次未完成的一局：第 ${progress.cursor + 1}/${cards.length} 题。'
+          '已结算的词不会重复结算。';
+      _prepareQuestion();
+      return true;
+    } on Object {
+      try {
+        await store.clear(bookId: bookId, mode: mode.name);
+      } on Object {
+        // 清理失败不影响重新开局。
+      }
+      return false;
+    }
+  }
+
+  /// 0.15 保存当前未结算进度；已全部答完则清掉记录。
+  Future<void> _saveProgress() async {
+    if (_progressDisabled) return;
+    final current = session;
+    if (current == null || _sessionId.isEmpty) return;
+    final store = _ref.read(sessionProgressStoreProvider);
+    if (current.isFinished) {
+      await discardProgress();
+      return;
+    }
+    final slots = current.answeredSlots;
+    final answers = <SessionAnswerRecord>[];
+    for (var i = 0; i < _answers.length && i < slots.length; i++) {
+      final answer = _answers[i];
+      answers.add(
+        SessionAnswerRecord(
+          slot: slots[i],
+          correct: answer.correct,
+          quality: answer.quality,
+          elapsedMs: answer.elapsed.inMilliseconds,
+          reviewedAtMs: answer.reviewedAt.millisecondsSinceEpoch,
+          rating: answer.rating,
+          usedHint: answer.usedHint,
+          chosen: '',
+        ),
+      );
+    }
+    final progress = SessionProgress(
+      sessionId: _sessionId,
+      bookId: bookId,
+      mode: mode.name,
+      startedAt: _startedAt ?? _ref.read(clockProvider).now(),
+      updatedAt: _ref.read(clockProvider).now(),
+      cursor: current.cursor,
+      cards: current.cards.map(SessionCardSeed.fromCard).toList(growable: false),
+      runs: current.exportRuns(),
+      answeredSlots: slots,
+      answers: answers,
+      elapsedMsByItem: {
+        for (final entry in _elapsedByItem.entries)
+          entry.key: entry.value.inMilliseconds,
+      },
+      chosenByItem: {..._chosenByItem},
+      hintUsedItems: {..._hintUsedItems},
+    );
+    try {
+      await store.save(progress);
+    } on Object {
+      // 存不下来只影响续做，不影响这一局本身。
+      _progressDisabled = true;
+    }
+  }
+
+  /// 用户主动结束本局（或整局答完）时清掉断点，下一次重新开局。
+  Future<void> discardProgress() async {
+    try {
+      await _ref
+          .read(sessionProgressStoreProvider)
+          .clear(bookId: bookId, mode: mode.name);
+    } on Object {
+      _progressDisabled = true;
+    }
+  }
+
   void _prepareQuestion() {
     final current = card;
     options = const [];
@@ -512,6 +830,10 @@ class QuizController extends ChangeNotifier {
     selectedRating = null;
     ratingLocked = false;
     actionError = null;
+    // 提示是按题触发的：换题即收起，不能带到下一题。
+    _spellingHintOpen = false;
+    lastFormatMismatch = false;
+    aiJudgeReason = null;
     _clearPending();
     _shownAt = _ref.read(clockProvider).now();
     if (current == null) return;
@@ -582,7 +904,10 @@ class QuizController extends ChangeNotifier {
     );
   }
 
-  /// 拼写判定：忽略大小写与首尾空格后完全一致才算对（10 §2.5，不做模糊判分）。
+  /// 拼写判定：统一走 [judgeSpelling]，测试局与刷题局同一口径。
+  ///
+  /// 大小写 / 空格差异算精确；连字符与空格写法差异算近似正确（判对但记模糊）；
+  /// 少字母、错序、多字母一律判错。
   Future<void> submitSpelling(String input) async {
     if (!canAnswer) return;
     final current = card;
@@ -593,21 +918,102 @@ class QuizController extends ChangeNotifier {
       _notify();
       return;
     }
-    final correct =
-        normalizeSpelling(trimmed) == normalizeSpelling(current.item.word);
+    final judgement = judgeSpelling(
+      expected: current.item.word,
+      input: trimmed,
+    );
     await _beginAnswer(
       current: current,
-      correct: correct,
+      correct: judgement.correct,
       chosen: trimmed,
-      usedHint: spellingHintShown || hintShown,
+      usedHint: spellingHintUsedFor(current.item.id) || hintShown,
+      formatMismatch: judgement.nearMiss,
     );
+  }
+
+  /// 例句填空：离线判分，口径与拼写完全一致（错字判错，只容大小写与空格差异）。
+  Future<void> submitCloze(String input) async {
+    if (!canAnswer) return;
+    final current = card;
+    if (current == null || current.type != QuestionType.cloze) return;
+    final trimmed = input.trim();
+    if (normalizeSpelling(trimmed).isEmpty) {
+      actionError = '还没填，先写一下再提交。';
+      _notify();
+      return;
+    }
+    final judgement = judgeSpelling(
+      expected: current.item.word,
+      input: trimmed,
+    );
+    await _beginAnswer(
+      current: current,
+      correct: judgement.correct,
+      chosen: trimmed,
+      usedHint: false,
+      formatMismatch: judgement.nearMiss,
+    );
+  }
+
+  /// 0.15 造句 / 中译英：判分走 AI。失败时保留当前题，让用户重试或跳过本词。
+  Future<void> submitAiAnswer(String input) async {
+    if (!canAnswer || aiJudging) return;
+    final current = card;
+    if (current == null || !isAiJudged) return;
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) {
+      actionError = '还没写内容，先写一下再提交。';
+      _notify();
+      return;
+    }
+    if (!aiReady) {
+      actionError = 'AI 判分不可用（没有可用配置），可以跳过这个词，其它题型不受影响。';
+      _notify();
+      return;
+    }
+    aiJudging = true;
+    actionError = null;
+    _notify();
+    try {
+      final verdict = await _ref.read(aiAnswerJudgeProvider).judge(
+            type: current.type,
+            word: current.item.word,
+            definition: current.item.primaryDefinition?.text ?? '',
+            sourceText: current.aiSourceText,
+            answer: trimmed,
+          );
+      aiJudging = false;
+      aiJudgeReason = verdict.reason;
+      await _beginAnswer(
+        current: current,
+        correct: verdict.correct,
+        chosen: trimmed,
+        usedHint: false,
+      );
+    } on Object catch (error) {
+      aiJudging = false;
+      actionError = 'AI 判分失败：$error 可以重试，或跳过这个词（本局不结算）。';
+      _notify();
+    }
+  }
+
+  /// AI 判分不可用 / 一直失败时跳过当前词：本局不结算，也不影响其它词。
+  Future<void> abandonCurrentWord() async {
+    final current = card;
+    if (current == null) return;
+    session?.dropWord(current.item.id);
+    actionError = null;
+    await _saveProgress();
+    _lastAdvanceAt = null;
+    await advance();
   }
 
   /// 用户改选档位：一题最多改一次，之后锁定（AC-2302 / AC-2307）。
   void chooseRating(AnswerRating rating) {
     if (!showRatingChoices || ratingLocked) return;
-    selectedRating =
-        _pendingUsedHint && rating == AnswerRating.known ? AnswerRating.fuzzy : rating;
+    final capped = (_pendingUsedHint || _pendingFormatMismatch) &&
+        rating == AnswerRating.known;
+    selectedRating = capped ? AnswerRating.fuzzy : rating;
     ratingLocked = true;
     _notify();
   }
@@ -617,6 +1023,7 @@ class QuizController extends ChangeNotifier {
     required bool correct,
     required String chosen,
     required bool usedHint,
+    bool formatMismatch = false,
   }) async {
     if (_submitting) return;
     final now = _ref.read(clockProvider).now();
@@ -627,15 +1034,19 @@ class QuizController extends ChangeNotifier {
     _pendingElapsed = elapsed;
     _pendingReviewedAt = now;
     _pendingUsedHint = usedHint;
+    _pendingFormatMismatch = formatMismatch;
     _pendingSettles = session!.willSettleAfterCurrent(current.item.id);
     chosenOption = chosen;
+    lastFormatMismatch = formatMismatch;
 
     if (correct) {
-      // 预选只看时长：≤ 阈值【认识】，> 阈值【模糊】；用了提示只能【模糊】。
+      // 预选只看时长：≤ 阈值【认识】，> 阈值【模糊】；
+      // 用了提示或只差连字符/空格写法，最高只能【模糊】。
       final hesitant = elapsed > current.timing.threshold;
-      selectedRating =
-          (usedHint || hesitant) ? AnswerRating.fuzzy : AnswerRating.known;
-      ratingLocked = usedHint;
+      selectedRating = (usedHint || hesitant || formatMismatch)
+          ? AnswerRating.fuzzy
+          : AnswerRating.known;
+      ratingLocked = usedHint || formatMismatch;
       phase = QuizPhase.feedback;
       _notify();
       return;
@@ -699,10 +1110,15 @@ class QuizController extends ChangeNotifier {
         qValue: result.quality,
         usedHint: _hintUsedItems.contains(current.item.id),
         ladderIndex: current.occurrence + 1,
+        source: mode == QuizMode.wrong
+            ? ReviewSource.wrongBook
+            : ReviewSource.study,
       );
       await _flushCommit();
       return;
     }
+    // 中途出现不写调度，但进度要立刻落盘：App 被杀也能从下一题继续。
+    await _saveProgress();
     _notify();
   }
 
@@ -728,10 +1144,14 @@ class QuizController extends ChangeNotifier {
             qValue: payload.qValue,
             usedHint: payload.usedHint,
             ladderIndex: payload.ladderIndex,
+            source: payload.source,
           );
       nextIntervalDays = outcome.state.intervalDays;
       actionError = null;
       _failedCommit = null;
+      // 结算写成功才算「这一题真的过去了」，此时再推进断点：
+      // 写库失败时保留上一次的断点，恢复后重答这一题，不会漏结算。
+      await _saveProgress();
       return true;
     } on Object catch (error) {
       actionError = '这次结算没写进本地库，点「重试提交」再写一次（不会重复计）。$error';
@@ -754,6 +1174,7 @@ class QuizController extends ChangeNotifier {
           .setCut(current.item.id, cut: true);
       session?.dropWord(current.item.id);
       _cutItems.add(current.item.id);
+      await _saveProgress();
       cutNotice = '已斩掉「${current.item.word}」，本局和以后都不会再出现（可在词书详情撤销）。';
       _ref.invalidate(studySummaryProvider);
       _ref.invalidate(booksOverviewProvider);
@@ -779,6 +1200,7 @@ class QuizController extends ChangeNotifier {
     _pendingReviewedAt = null;
     _pendingUsedHint = false;
     _pendingSettles = false;
+    _pendingFormatMismatch = false;
   }
 
   Future<void> advance() async {
@@ -802,6 +1224,7 @@ class QuizController extends ChangeNotifier {
     if (current == null) return;
     if (current.isFinished) {
       phase = QuizPhase.finished;
+      await discardProgress();
       _notify();
       return;
     }
@@ -909,6 +1332,7 @@ class _CommitPayload {
     required this.qValue,
     required this.usedHint,
     required this.ladderIndex,
+    this.source = ReviewSource.study,
   });
 
   final StudyCard card;
@@ -922,4 +1346,7 @@ class _CommitPayload {
   final int? qValue;
   final bool usedHint;
   final int? ladderIndex;
+
+  /// 0.15 流水来源：错词本重练不占当天复习名额。
+  final ReviewSource source;
 }

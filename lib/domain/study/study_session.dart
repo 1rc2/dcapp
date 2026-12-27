@@ -18,6 +18,9 @@ class StudyCard {
     this.judgePairCorrect = true,
     this.judgeDefinitionText,
     this.isReplay = false,
+    this.clozeText,
+    this.clozeSourceText,
+    this.aiSourceText,
   });
 
   final WordItem item;
@@ -38,6 +41,15 @@ class StudyCard {
   /// 是否是答错后补插的回炉卡。
   final bool isReplay;
 
+  /// 0.15 例句填空：挖空后的例句（题面）。
+  final String? clozeText;
+
+  /// 0.15 例句填空：完整例句（反馈里展示）。
+  final String? clozeSourceText;
+
+  /// 0.15 AI 判分题的中文来源（中译英的待译句）；造句题为空。
+  final String? aiSourceText;
+
   /// 题面长度：按「用户实际看到的题面」计算。
   ///   * 看义选词：题面是主释义；
   ///   * 看词选义 / 听音：题面是单词（听音另有固定 12 秒档）；
@@ -45,6 +57,13 @@ class StudyCard {
   int get stemCharacters {
     if (type == QuestionType.judge) {
       return judgeDefinitionText?.runes.length ?? item.word.runes.length;
+    }
+    if (type == QuestionType.cloze) {
+      return clozeText?.runes.length ?? item.word.runes.length;
+    }
+    if (type == QuestionType.sentenceMaking ||
+        type == QuestionType.translation) {
+      return aiSourceText?.runes.length ?? item.word.runes.length;
     }
     if (type == QuestionType.definitionToWord) {
       final definition = item.primaryDefinition?.text;

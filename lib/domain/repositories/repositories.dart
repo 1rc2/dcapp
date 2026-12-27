@@ -3,6 +3,7 @@ library;
 
 import '../entities/word_book.dart';
 import '../entities/word_item.dart';
+import '../study/review_source.dart';
 import '../study/test_records.dart';
 import '../study/vocab_estimate.dart';
 
@@ -136,6 +137,9 @@ abstract interface class ReviewRepository {
     required bool isNew,
     required Duration elapsed,
     required DateTime reviewedAt,
+
+    /// 0.15 来源标记：错词本重练不占当天复习名额。
+    ReviewSource source = ReviewSource.study,
   });
 
   Future<int> newLearnedToday(String bookId, DateTime now);
@@ -155,12 +159,18 @@ class DailyCount {
     required this.newWords,
     required this.reviews,
     required this.wrong,
+    this.retrain = 0,
   });
 
   final String day;
   final int newWords;
+
+  /// 正常学习的作答次数（不含错词本重练，避免统计与复习名额对不上）。
   final int reviews;
   final int wrong;
+
+  /// 错词本重练的作答次数（0.15 起单独统计）。
+  final int retrain;
 }
 
 /// 词书详情按「主释义来源」筛选。

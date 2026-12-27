@@ -19,6 +19,15 @@ enum QuestionType {
   /// 产出：听音拼写（默认关）。
   listenSpelling('listen_spell'),
 
+  /// 0.15 产出：例句填空（离线判分；缺例句的词不排这道题）。
+  cloze('cloze'),
+
+  /// 0.15 产出：用给定单词造句（依赖 AI 判分）。
+  sentenceMaking('sentence'),
+
+  /// 0.15 产出：把中文例句译成英文（依赖 AI 判分）。
+  translation('translate'),
+
   /// 保底：判断词义是否配对（锁定不可关）。
   judge('judge'),
 
@@ -32,13 +41,19 @@ enum QuestionType {
   final String dbValue;
 }
 
-/// 0.6 题池内的六类题（不含已下线的旧听音选词）。
+/// 0.6 题池内的题型（不含已下线的旧听音选词）。
+///
+/// 0.15 起加入例句填空与两类 AI 判分题；AI 题是否真正可用由偏好与 AI 配置决定，
+/// 无密钥时偏好层会把它们置为不可选，不影响主流程。
 const List<QuestionType> questionPoolTypes = [
   QuestionType.wordToDefinition,
   QuestionType.definitionToWord,
   QuestionType.listenToDefinition,
   QuestionType.spelling,
   QuestionType.listenSpelling,
+  QuestionType.cloze,
+  QuestionType.sentenceMaking,
+  QuestionType.translation,
   QuestionType.judge,
 ];
 
@@ -65,6 +80,12 @@ AnswerTiming answerTimingFor({
     return AnswerTiming.extended;
   }
   if (type == QuestionType.spelling) return AnswerTiming.extended;
+  // 例句填空与 AI 判分题都要打字，按 12 秒档（只影响预选高亮）。
+  if (type == QuestionType.cloze ||
+      type == QuestionType.sentenceMaking ||
+      type == QuestionType.translation) {
+    return AnswerTiming.extended;
+  }
   if (type == QuestionType.definitionToWord &&
       stemCharacters >= longDefinitionCharacterThreshold) {
     return AnswerTiming.extended;

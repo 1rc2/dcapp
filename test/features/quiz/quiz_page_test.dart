@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wordbook/app/di/providers.dart';
 import 'package:wordbook/core/clock.dart';
+import 'package:wordbook/domain/content/word_content.dart';
 import 'package:wordbook/domain/entities/word_book.dart';
 import 'package:wordbook/domain/entities/word_definition.dart';
 import 'package:wordbook/domain/entities/word_item.dart';
@@ -13,6 +14,8 @@ import 'package:wordbook/domain/settings/learning_preferences.dart';
 import 'package:wordbook/domain/study/question_policy.dart';
 import 'package:wordbook/domain/study/repetition_session.dart';
 import 'package:wordbook/domain/study/review_committer.dart';
+import 'package:wordbook/domain/study/review_source.dart';
+import 'package:wordbook/domain/study/session_progress.dart';
 import 'package:wordbook/domain/study/study_session.dart';
 import 'package:wordbook/features/common/app_theme.dart';
 import 'package:wordbook/features/quiz/quiz_models.dart';
@@ -59,6 +62,55 @@ class _NoSpeech implements SpeechService {
 
   @override
   Future<void> dispose() async {}
+}
+
+class _FakeContent implements WordContentRepository {
+  _FakeContent({this.examples = const {}});
+
+  final Map<String, String> examples;
+
+  @override
+  Future<void> ensureSeeded() async {}
+
+  @override
+  Future<WordContent> forWord(String wordKey) async => const WordContent();
+
+  @override
+  Future<Map<String, WordExample>> firstExamplesFor(
+    Iterable<String> wordKeys,
+  ) async =>
+      {
+        for (final key in wordKeys)
+          if (examples.containsKey(key))
+            key: WordExample(textEn: examples[key]!, textZh: ''),
+      };
+
+  @override
+  Future<ContentStats> stats() async => ContentStats.empty;
+}
+
+/// 内存版断点存储：用于模拟「App 被杀后重新进入刷题」。
+class _MemoryProgressStore implements SessionProgressStore {
+  final Map<String, SessionProgress> saved = {};
+
+  String _key(String bookId, String mode) => '$bookId::$mode';
+
+  @override
+  Future<SessionProgress?> load({
+    required String bookId,
+    required String mode,
+  }) async =>
+      saved[_key(bookId, mode)];
+
+  @override
+  Future<void> save(SessionProgress progress) async {
+    saved[_key(progress.bookId, progress.mode)] = progress;
+  }
+
+  @override
+  Future<void> clear({required String bookId, required String mode}) async {
+    saved.remove(_key(bookId, mode));
+  }
 }
 
 class _FakeOverview implements StudyOverviewRepository {
@@ -251,6 +303,7 @@ class _FakeCommitter implements ReviewCommitter {
     int? qValue,
     bool usedHint = false,
     int? ladderIndex,
+    ReviewSource source = ReviewSource.study,
   }) async {
     attempts++;
     if (failTimes > 0) {
@@ -357,6 +410,8 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
   WordBook? book,
   int learnedTodayNew = 0,
   Size viewSize = const Size(900, 2000),
+  SessionProgressStore? progressStore,
+  Map<String, String> examples = const {},
 }) async {
   final fakeCommitter = committer as _FakeCommitter? ?? _FakeCommitter();
   final clock = FixedClock(DateTime(2026, 12, 16, 10));
@@ -384,6 +439,10 @@ Future<(_FakeCommitter, FixedClock)> pumpQuiz(
         clockProvider.overrideWithValue(clock),
         learningPreferencesRepositoryProvider
             .overrideWithValue(_FakePreferences(preferences)),
+        wordContentRepositoryProvider
+            .overrideWithValue(_FakeContent(examples: examples)),
+        sessionProgressStoreProvider
+            .overrideWithValue(progressStore ?? _MemoryProgressStore()),
       ],
       child: MaterialApp.router(
         theme: AppTheme.light(),
@@ -402,12 +461,14 @@ List<StudyCard> buildExpected(
   List<WordItem> items, {
   bool speechAvailable = false,
   LearningPreferences preferences = LearningPreferences.defaults,
+  Map<String, String> examples = const {},
 }) =>
     buildRepetitionQueue(
       newWords: items,
       dueWords: const [],
       speechAvailable: speechAvailable,
       preferences: preferences,
+      clozeSentences: examples,
     );
 
 /// 按预期题目序列答对当前一题（只 pump 一帧，保留反馈态）。
@@ -424,6 +485,7 @@ Future<void> answerCorrectly(WidgetTester tester, StudyCard card) async {
       ));
     case QuestionType.spelling:
     case QuestionType.listenSpelling:
+    case QuestionType.cloze:
       await tester.enterText(find.byType(TextField), card.item.word);
       await tester.tap(find.widgetWithText(FilledButton, '提交'));
     case QuestionType.judge:
@@ -601,7 +663,7 @@ void main() {
     expect(find.byKey(const ValueKey('rating-fuzzy')), findsOneWidget);
   });
 
-  testWidgets('拼写提示开启：显示首字母且该题最高记【模糊】', (tester) async {
+  testWidgets('拼写提示按需触发：默认不出，点了才提示且本词最高记【模糊】', (tester) async {
     final items = [testItem('w0', 'abandon')];
     final (committer, clock) = await pumpQuiz(
       tester,
@@ -609,11 +671,30 @@ void main() {
       preferences: const LearningPreferences(spellHint: true),
     );
 
+    // 默认不显示提示内容，只给一个「提示」按钮。
+    expect(find.textContaining('首字母'), findsNothing);
+    expect(find.byKey(const ValueKey('spelling-hint-button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('spelling-hint-button')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('spelling-hint-text')), findsOneWidget);
     expect(find.textContaining('首字母 a'), findsOneWidget);
+    expect(find.textContaining('7 个字母'), findsOneWidget);
+
     await tester.enterText(find.byType(TextField), 'abandon');
     await tester.tap(find.widgetWithText(FilledButton, '提交'));
     await tester.pump();
-    expect(find.textContaining('已显示首字母提示'), findsOneWidget);
+    expect(find.textContaining('本局用过提示'), findsOneWidget);
+    // 用了提示：「认识」不可点，只能记模糊。
+    expect(
+      tester.widget<InkWell>(
+        find.descendant(
+          of: find.byKey(const ValueKey('rating-known')),
+          matching: find.byType(InkWell),
+        ),
+      ).onTap,
+      isNull,
+    );
 
     await continueNext(tester, clock);
     for (var i = 0; i < 2; i++) {
@@ -622,9 +703,50 @@ void main() {
       await tester.pump();
       await continueNext(tester, clock);
     }
-    // 用了提示的拼写最高按模糊算，即使全对也只给 q=3。
+    // 用提示的拼写最高按模糊算，即使全对也只给 q=3。
     expect(committer.qualities, [3]);
     expect(committer.usedHints, [true]);
+  });
+
+  testWidgets('拼写提示不点：拼对可以正常记【认识】q=4', (tester) async {
+    final items = [testItem('w0', 'abandon')];
+    final (committer, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      preferences: const LearningPreferences(spellHint: true),
+    );
+
+    expect(find.byKey(const ValueKey('spelling-hint-button')), findsOneWidget);
+    for (var i = 0; i < 3; i++) {
+      await tester.enterText(find.byType(TextField), 'abandon');
+      await tester.tap(find.widgetWithText(FilledButton, '提交'));
+      await tester.pump();
+      await continueNext(tester, clock);
+    }
+    expect(committer.qualities, [4]);
+    expect(committer.usedHints, [false]);
+    expect(committer.ratings, ['known']);
+  });
+
+  testWidgets('拼写只差连字符/空格写法：判对但记【模糊】', (tester) async {
+    final items = [testItem('w0', 'well-known')];
+    final (committer, clock) = await pumpQuiz(tester, items: items);
+
+    await tester.enterText(find.byType(TextField), 'well known');
+    await tester.tap(find.widgetWithText(FilledButton, '提交'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('spelling-format-mismatch')), findsOneWidget);
+    expect(find.textContaining('答对了'), findsOneWidget);
+    await continueNext(tester, clock);
+
+    for (var i = 0; i < 2; i++) {
+      await tester.enterText(find.byType(TextField), 'well-known');
+      await tester.tap(find.widgetWithText(FilledButton, '提交'));
+      await tester.pump();
+      await continueNext(tester, clock);
+    }
+    expect(committer.qualities, [3]);
+    expect(committer.ratings, ['fuzzy']);
   });
 
   testWidgets('今天只复习：当天不出新词，次日自动恢复（AC-2331/2332）', (tester) async {
@@ -892,4 +1014,119 @@ void main() {
       expect(find.byKey(const ValueKey('feedback-action-bar')), findsNothing);
     });
   }
+
+  testWidgets('断点续做：冷启动从下一题继续，已结算的词不重复结算', (tester) async {
+    final store = _MemoryProgressStore();
+    final items = [for (var i = 0; i < 4; i++) testItem('w$i', 'word$i')];
+    final committer = _FakeCommitter();
+    final (_, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      committer: committer,
+      progressStore: store,
+    );
+    final expected = buildExpected(items);
+
+    // 答 9 题：此时 w0 的第 3 次出现刚好结算一次，其它词还未结算。
+    for (var i = 0; i < 9; i++) {
+      await answerCorrectly(tester, expected[i]);
+      await continueNext(tester, clock);
+    }
+    expect(committer.settledWords, ['w0']);
+    expect(store.saved, isNotEmpty, reason: '中途进度要落盘');
+
+    // 模拟 App 被杀后重新进入刷题页。
+    final (_, clock2) = await pumpQuiz(
+      tester,
+      items: items,
+      committer: committer,
+      progressStore: store,
+    );
+    expect(find.byKey(const ValueKey('resume-notice')), findsOneWidget);
+    expect(find.text('第 10/${expected.length} 题'), findsOneWidget);
+
+    for (var i = 9; i < expected.length; i++) {
+      expect(find.text('第 ${i + 1}/${expected.length} 题'), findsOneWidget);
+      await answerCorrectly(tester, expected[i]);
+      await continueNext(tester, clock2);
+    }
+
+    // 4 个词各结算一次：w0 没有因为恢复而重复结算。
+    expect(committer.settledWords, hasLength(4));
+    expect(committer.settledWords.toSet(), {'w0', 'w1', 'w2', 'w3'});
+    expect(committer.sessionIds.toSet(), hasLength(1));
+    // 正常答完：断点记录要清掉，下一次是全新一局。
+    expect(store.saved, isEmpty);
+  });
+
+  testWidgets('例句填空：题面挖空、离线判分，缺例句的词不出填空', (tester) async {
+    final items = [
+      testItem('w0', 'abandon'),
+      testItem('w1', 'absorb'),
+      testItem('w2', 'word2'),
+      testItem('w3', 'word3'),
+    ];
+    final examples = {'absorb': 'Please absorb the water.'};
+    final (committer, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      examples: examples,
+    );
+    final expected = buildExpected(items, examples: examples);
+    final clozeCards =
+        expected.where((card) => card.type == QuestionType.cloze).toList();
+    expect(clozeCards, hasLength(1), reason: '例句只够一个词，且每词只排一张');
+    expect(clozeCards.single.item.id, 'w1');
+
+    for (var i = 0; i < expected.length; i++) {
+      if (expected[i].type == QuestionType.cloze) {
+        expect(find.text('补全例句里缺少的单词'), findsOneWidget);
+        expect(find.textContaining('______'), findsOneWidget);
+      }
+      await answerCorrectly(tester, expected[i]);
+      if (expected[i].type == QuestionType.cloze) {
+        expect(find.byKey(const ValueKey('cloze-source')), findsOneWidget);
+      }
+      await continueNext(tester, clock);
+    }
+    expect(committer.settledWords.toSet(), {'w0', 'w1', 'w2', 'w3'});
+    expect(committer.qualities.every((q) => q == 4), isTrue);
+  });
+
+  testWidgets('无 AI 配置：造句/中译英自动跳过并说明原因，主流程照常走完', (tester) async {
+    final preferences = LearningPreferences.defaults.copyWith(
+      spell: false,
+      cloze: false,
+      sentenceMaking: true,
+      translation: true,
+    );
+    final items = [for (var i = 0; i < 4; i++) testItem('w$i', 'word$i')];
+    final (committer, clock) = await pumpQuiz(
+      tester,
+      items: items,
+      preferences: preferences,
+    );
+
+    expect(find.byKey(const ValueKey('ai-notice')), findsOneWidget);
+    final expected = buildExpected(
+      items,
+      preferences: preferences.withoutAiQuestionTypes(),
+    );
+    expect(
+      expected.any(
+        (card) =>
+            card.type == QuestionType.sentenceMaking ||
+            card.type == QuestionType.translation,
+      ),
+      isFalse,
+    );
+
+    for (var i = 0; i < expected.length; i++) {
+      expect(find.text('造句'), findsNothing);
+      expect(find.text('中译英'), findsNothing);
+      await answerCorrectly(tester, expected[i]);
+      await continueNext(tester, clock);
+    }
+    expect(committer.settledWords.toSet(), {'w0', 'w1', 'w2', 'w3'});
+  });
 }

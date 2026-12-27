@@ -18,6 +18,12 @@ class _FakeContent implements WordContentRepository {
   Future<WordContent> forWord(String wordKey) async => content;
 
   @override
+  Future<Map<String, WordExample>> firstExamplesFor(
+    Iterable<String> wordKeys,
+  ) async =>
+      const {};
+
+  @override
   Future<ContentStats> stats() async => ContentStats.empty;
 }
 

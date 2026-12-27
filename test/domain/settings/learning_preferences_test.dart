@@ -3,6 +3,45 @@ import 'package:wordbook/domain/settings/learning_preferences.dart';
 import 'package:wordbook/domain/study/question_policy.dart';
 
 void main() {
+  group('0.15 新题型开关', () {
+    test('例句填空默认开、可关；读写一致', () {
+      const prefs = LearningPreferences.defaults;
+      expect(prefs.cloze, isTrue);
+      expect(prefs.isQuestionEnabled(QuestionType.cloze), isTrue);
+      final off = prefs.withQuestion(QuestionType.cloze, false);
+      expect(off.cloze, isFalse);
+      expect(off.isQuestionEnabled(QuestionType.cloze), isFalse);
+      expect(LearningPreferences.fromRow({'id': 1, ...off.toRow()}).cloze,
+          isFalse);
+    });
+
+    test('造句 / 中译英默认关，开启后 isQuestionEnabled 才为真', () {
+      const prefs = LearningPreferences.defaults;
+      expect(prefs.sentenceMaking, isFalse);
+      expect(prefs.translation, isFalse);
+      expect(prefs.isQuestionEnabled(QuestionType.sentenceMaking), isFalse);
+      expect(prefs.isQuestionEnabled(QuestionType.translation), isFalse);
+      final on = prefs
+          .withQuestion(QuestionType.sentenceMaking, true)
+          .withQuestion(QuestionType.translation, true);
+      expect(on.isQuestionEnabled(QuestionType.sentenceMaking), isTrue);
+      expect(on.isQuestionEnabled(QuestionType.translation), isTrue);
+    });
+
+    test('无 AI 配置时统一关掉两类 AI 题，其它开关不动', () {
+      final withAi = LearningPreferences.defaults
+          .withQuestion(QuestionType.sentenceMaking, true)
+          .withQuestion(QuestionType.translation, true);
+      final stripped = withAi.withoutAiQuestionTypes();
+      expect(stripped.sentenceMaking, isFalse);
+      expect(stripped.translation, isFalse);
+      expect(stripped.cloze, withAi.cloze);
+      expect(stripped.spell, withAi.spell);
+      expect(LearningPreferences.requiresAi(QuestionType.translation), isTrue);
+      expect(LearningPreferences.requiresAi(QuestionType.cloze), isFalse);
+    });
+  });
+
   group('默认值（10 §5.1）', () {
     test('口音美式、自动发音仅新词、标准语速、听音开、听音拼写关', () {
       const prefs = LearningPreferences.defaults;
@@ -146,6 +185,10 @@ void main() {
       expect(prefs.optionCount, 4);
       expect(prefs.spellScope, SpellScope.all);
       expect(prefs.speechRate, 1.0);
+      // 0.15 新开关：旧库读出来是「填空开、两类 AI 题关」。
+      expect(prefs.cloze, isTrue);
+      expect(prefs.sentenceMaking, isFalse);
+      expect(prefs.translation, isFalse);
 
       final illegal = LearningPreferences.fromRow(const {
         'option_count': 9,

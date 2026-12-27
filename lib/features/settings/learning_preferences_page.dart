@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/di/ai_providers.dart';
 import '../../app/di/feature_providers.dart';
 import '../../app/di/providers.dart';
 import '../../domain/settings/learning_preferences.dart';
@@ -51,6 +52,12 @@ class _LearningPreferencesPageState
   Widget build(BuildContext context) {
     final preferences = ref.watch(learningPreferencesProvider);
     final scheme = Theme.of(context).colorScheme;
+    // AI 判分题（造句 / 中译英）依赖可用配置：没配置就置灰并写清原因。
+    final aiAvailability = ref.watch(aiAvailabilityProvider).asData?.value;
+    final aiReady = aiAvailability?.ready ?? false;
+    final aiUnavailableReason = aiAvailability == null
+        ? '不可选：正在读取 AI 配置…'
+        : '不可选：${aiAvailability.missingReason}';
     return Scaffold(
       appBar: AppBar(title: const Text('学习偏好')),
       body: preferences.when(
@@ -198,6 +205,45 @@ class _LearningPreferencesPageState
                 ),
               ),
               SwitchListTile(
+                title: const Text('例句填空'),
+                subtitle: const Text(
+                  '产出档，离线判分（与拼写同一口径）。只有带例句、能挖出空的词才出这道题，'
+                  '缺例句的词照常出其它题型，不会少题。',
+                ),
+                value: prefs.cloze,
+                onChanged: (value) => _save(
+                  prefs.withQuestion(QuestionType.cloze, value),
+                ),
+              ),
+              SwitchListTile(
+                title: const Text('造句（AI 判分）'),
+                subtitle: Text(
+                  aiReady
+                      ? '产出档。用给定单词写英文句子，判分走 AI，每次作答会消耗一次模型调用。'
+                      : aiUnavailableReason,
+                ),
+                value: aiReady && prefs.sentenceMaking,
+                onChanged: aiReady
+                    ? (value) => _save(
+                          prefs.withQuestion(QuestionType.sentenceMaking, value),
+                        )
+                    : null,
+              ),
+              SwitchListTile(
+                title: const Text('中译英（AI 判分）'),
+                subtitle: Text(
+                  aiReady
+                      ? '产出档。把例句的中文译成英文，判分走 AI；没有中文例句的词不出这道题。'
+                      : aiUnavailableReason,
+                ),
+                value: aiReady && prefs.translation,
+                onChanged: aiReady
+                    ? (value) => _save(
+                          prefs.withQuestion(QuestionType.translation, value),
+                        )
+                    : null,
+              ),
+              SwitchListTile(
                 title: const Text('判断配对'),
                 subtitle: const Text('锁定开启。拼写关闭或词量不足时兜底，不会把一局卡死。'),
                 value: true,
@@ -222,7 +268,10 @@ class _LearningPreferencesPageState
               ),
               SwitchListTile(
                 title: const Text('拼写提示'),
-                subtitle: const Text('默认关。开启后拼写题显示首字母与长度，该题最高记为「模糊」。'),
+                subtitle: const Text(
+                  '是否允许使用拼写提示。开启后拼写题上出现「提示」按钮，点了才显示首字母/字母数，'
+                  '该词本局最高记为「模糊」；不点提示拼对仍可记「认识」。',
+                ),
                 value: prefs.spellHint,
                 onChanged: (value) => _save(prefs.copyWith(spellHint: value)),
               ),

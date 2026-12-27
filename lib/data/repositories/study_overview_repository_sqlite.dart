@@ -72,6 +72,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
                 COALESCE(SUM(is_correct), 0) AS correct_reviews,
                 COUNT(DISTINCT CASE WHEN reviewed_day = ? AND is_new = 1 THEN word_item_id END) AS new_today,
                 COUNT(DISTINCT CASE WHEN reviewed_day = ? AND is_new = 0
+                  AND source = 'study'
                   AND word_item_id NOT IN (
                     SELECT l2.word_item_id FROM review_log l2
                     WHERE l2.reviewed_day = ? AND l2.is_new = 1
@@ -184,8 +185,9 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
     ).subtract(const Duration(days: 6));
     final weekRows = await db.rawQuery(
       '''SELECT reviewed_day AS day,
-                SUM(is_new) AS new_words,
-                COUNT(*) AS reviews,
+                SUM(CASE WHEN source = 'study' THEN is_new ELSE 0 END) AS new_words,
+                SUM(CASE WHEN source = 'study' THEN 1 ELSE 0 END) AS reviews,
+                SUM(CASE WHEN source = 'wrong_book' THEN 1 ELSE 0 END) AS retrain,
                 SUM(CASE WHEN is_correct = 0 THEN 1 ELSE 0 END) AS wrong
          FROM review_log
          WHERE reviewed_day BETWEEN ? AND ?
@@ -200,6 +202,7 @@ class SqliteStudyOverviewRepository implements StudyOverviewRepository {
           newWords: _int(row['new_words']),
           reviews: _int(row['reviews']),
           wrong: _int(row['wrong']),
+          retrain: _int(row['retrain']),
         ),
     };
     final last7 = <DailyCount>[
