@@ -42,6 +42,11 @@ class _WordbookAppState extends ConsumerState<WordbookApp> {
     if (!mounted) return;
     if (target == 'plan') {
       ref.read(routerProvider).go('/plan');
+      return;
+    }
+    // 更新包下载完成的通知：点进来直接落到更新页，由页面拉起安装器。
+    if (target == 'update') {
+      ref.read(routerProvider).go('/settings/update');
     }
   }
 

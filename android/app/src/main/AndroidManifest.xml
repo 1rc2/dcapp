@@ -8,6 +8,13 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- 0.15.1：应用内更新的后台下载。前台服务是「切后台继续下」的唯一正规途径；
+         WAKE_LOCK 保证锁屏后网络与 CPU 不被挂起；ACCESS_NETWORK_STATE 只用来判断
+         断网后要不要等网络恢复再重试（都是普通权限，不弹授权框）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
     <application
         android:label="背单词"
@@ -51,6 +58,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- 应用内更新：前台服务下载安装包，切后台/锁屏继续下，完成后直接拉起安装器。
+             dataSync 是 Android 14+ 对「用户发起的数据同步」的合规类型，
+             只在这一个下载任务期间存在，任务结束即 stopForeground/stopSelf。 -->
+        <service
+            android:name=".UpdateDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 每日提醒：到点触发；开机/改时间/换时区后重排。 -->
         <receiver

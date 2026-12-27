@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +11,11 @@ import '../../domain/update/update_port.dart';
 import '../common/status_views.dart';
 
 /// P34 检查更新：清单 → 下载 → sha1 校验 → 系统安装器；失败降级浏览器。
+///
+/// 0.15.1：Android 的下载交给前台服务，页面只显示它报回来的真实状态
+/// （下载中 / 已暂停 / 校验中 / 待安装 / 已失败），切后台、锁屏、
+/// 通知栏操作、进程被杀重进都以这份状态为准；其它平台退回应用内下载，
+/// 并在回到前台时自动接着下（Range 续传）。
 class UpdatePage extends ConsumerStatefulWidget {
   const UpdatePage({super.key});
 
@@ -16,22 +23,65 @@ class UpdatePage extends ConsumerStatefulWidget {
   ConsumerState<UpdatePage> createState() => _UpdatePageState();
 }
 
-class _UpdatePageState extends ConsumerState<UpdatePage> {
+class _UpdatePageState extends ConsumerState<UpdatePage>
+    with WidgetsBindingObserver {
   bool _checking = true;
-  bool _downloading = false;
-  bool _pauseRequested = false;
   UpdateCheck? _check;
   UpdatePackage? _package;
   String? _checkError;
   DownloadFailure? _downloadFailure;
   InstallResult? _installResult;
-  DownloadProgress? _progress;
+
+  /// 所有状态变化的唯一出口：原生事件、进度回调、冷启动恢复都进这里。
+  final DownloadStateReducer _reducer = DownloadStateReducer();
+  DownloadSnapshot? get _snapshot => _reducer.current;
+
+  /// 是否有 download() 正在等待结果（不等于「正在传输字节」）。
+  bool _downloading = false;
+  bool _pauseRequested = false;
+  bool _cancelRequested = false;
+  bool _installing = false;
   int _lastSourceIndex = 0;
+
+  StreamSubscription<DownloadSnapshot>? _eventSub;
+  bool _backgroundAvailable = false;
+  bool? _notificationGranted;
+
+  /// 离开前台时正在下载：回前台若已经断了就自动续传（iOS 主路径）。
+  bool _interruptedWhileBackground = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkUpdate();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _eventSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _onForeground();
+      return;
+    }
+    if (_downloading) {
+      // 只有「切后台时还在下」才需要在回前台时检查/续传。
+      _interruptedWhileBackground = true;
+    }
+  }
+
+  BackgroundUpdateDownloader? get _inspector {
+    final updater = ref.read(appUpdaterProvider);
+    if (updater is BackgroundUpdateDownloader) {
+      return updater as BackgroundUpdateDownloader;
+    }
+    return null;
   }
 
   Future<void> _checkUpdate() async {
@@ -40,7 +90,11 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
       _checkError = null;
       _downloadFailure = null;
       _installResult = null;
+      _downloading = false;
+      _pauseRequested = false;
+      _cancelRequested = false;
     });
+    _reducer.reset();
     try {
       final check = await ref.read(appUpdaterProvider).check();
       var package = check.manifest?.universal;
@@ -53,10 +107,10 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
         _check = check;
         _package = package;
         _checking = false;
-        _progress = null;
-        _downloadFailure = null;
         _lastSourceIndex = 0;
       });
+      await _bindBackground();
+      await _restoreState(package);
     } on UpdateFailure catch (error) {
       if (!mounted) return;
       setState(() {
@@ -72,13 +126,152 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     }
   }
 
+  /// 订阅原生状态流：通知栏里暂停/继续/取消、后台下完，页面都能跟上。
+  Future<void> _bindBackground() async {
+    final inspector = _inspector;
+    if (inspector == null) {
+      _backgroundAvailable = false;
+      return;
+    }
+    final supported = await inspector.supported();
+    if (!mounted) return;
+    _backgroundAvailable = supported;
+    if (!supported) return;
+    await _eventSub?.cancel();
+    _eventSub = inspector.snapshots.listen(_onSnapshot);
+    // 权限查询只是给提示用，不能挡住断点恢复。
+    unawaited(_refreshNotificationPermission());
+  }
+
+  Future<void> _refreshNotificationPermission() async {
+    final permission = ref.read(updateNotificationPermissionProvider);
+    final granted = await permission.status();
+    if (!mounted || granted == null) return;
+    setState(() => _notificationGranted = granted);
+  }
+
+  /// 冷启动恢复：进程被杀前下到一半的进度、校验完成待安装的包。
+  Future<void> _restoreState(UpdatePackage? package) async {
+    final inspector = _inspector;
+    if (package == null || inspector == null) return;
+    final restored = await inspector.restoreSnapshot(package);
+    if (!mounted || restored == null) return;
+    if (restored.sha1.isNotEmpty && restored.sha1 != package.sha1) return;
+    _applySnapshot(restored);
+  }
+
+  void _onSnapshot(DownloadSnapshot snapshot) {
+    if (!mounted) return;
+    final package = _package;
+    if (package != null && snapshot.sha1.isNotEmpty && snapshot.sha1 != package.sha1) {
+      return;
+    }
+    _applySnapshot(snapshot);
+  }
+
+  /// 状态进 reducer，顺带把失败原因与上次用的源同步给 UI。
+  void _applySnapshot(DownloadSnapshot snapshot) {
+    if (!_reducer.apply(snapshot)) return;
+    setState(() {
+      _lastSourceIndex = snapshot.sourceIndex;
+      if (snapshot.status == UpdateDownloadStatus.failed) {
+        _downloadFailure = DownloadFailure(
+          snapshot.message ?? '下载失败，进度已保留，可以重试。',
+          kind: switch (snapshot.kind) {
+            'checksum' => DownloadFailureKind.checksum,
+            'storage' => DownloadFailureKind.storage,
+            _ => DownloadFailureKind.network,
+          },
+        );
+      }
+      if (snapshot.status == UpdateDownloadStatus.readyToInstall) {
+        _downloadFailure = null;
+      }
+    });
+  }
+
+  void _onProgress(DownloadProgress progress) {
+    if (!mounted) return;
+    final package = _package;
+    final snapshot = DownloadSnapshot(
+      status: UpdateDownloadStatus.downloading,
+      received: progress.received,
+      total: progress.total,
+      speed: progress.speed,
+      sourceIndex: progress.sourceIndex,
+      sourceCount: progress.sourceCount,
+      sha1: package?.sha1 ?? '',
+      updatedAt: DateTime.now(),
+    );
+    if (_reducer.apply(snapshot)) setState(() {});
+  }
+
+  Future<void> _onForeground() async {
+    final package = _package;
+    if (package != null) {
+      await _restoreState(package);
+    }
+    if (!mounted || _downloading) {
+      _interruptedWhileBackground = false;
+      return;
+    }
+    // iOS/应用内下载：切后台会被系统挂起，回来自动用 Range 续上。
+    // Android 前台服务正常情况下不需要（还没下完就不会走到这里）。
+    final shouldResume = _interruptedWhileBackground &&
+        !_backgroundAvailable &&
+        (_snapshot == null ||
+            _snapshot!.status == UpdateDownloadStatus.paused ||
+            _snapshot!.status == UpdateDownloadStatus.failed);
+    _interruptedWhileBackground = false;
+    if (!shouldResume) return;
+    await _downloadAndInstall();
+  }
+
+  Future<void> _ensureNotificationPermission() async {
+    if (!_backgroundAvailable) return;
+    final permission = ref.read(updateNotificationPermissionProvider);
+    var granted = await permission.status();
+    if (granted == null) return;
+    if (!granted) granted = await permission.request();
+    if (!mounted) return;
+    setState(() => _notificationGranted = granted);
+  }
+
+  /// 应用内下载（iOS/旧路径）没有原生事件，最终状态在这一侧补一份，
+  /// 保证页面照样能显示「已暂停 / 已失败 / 待安装」。
+  void _applyLocalOutcome(
+    UpdatePackage package, {
+    required UpdateDownloadStatus status,
+    String? path,
+    String? message,
+    DownloadFailureKind? kind,
+  }) {
+    final current = _snapshot;
+    final snapshot = DownloadSnapshot(
+      status: status,
+      received: status == UpdateDownloadStatus.readyToInstall
+          ? package.size
+          : (current?.received ?? 0),
+      total: package.size,
+      sha1: package.sha1,
+      path: path,
+      message: message,
+      kind: kind?.name,
+      updatedAt: DateTime.now(),
+    );
+    if (_reducer.apply(snapshot)) setState(() {});
+  }
+
   Future<void> _downloadAndInstall({int? startSource}) async {
     final package = _package;
     if (package == null || _downloading) return;
     if (startSource != null) _lastSourceIndex = startSource;
+    await _ensureNotificationPermission();
+    if (!mounted) return;
     setState(() {
       _downloading = true;
       _pauseRequested = false;
+      _cancelRequested = false;
       _downloadFailure = null;
       _installResult = null;
     });
@@ -88,28 +281,45 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
           .download(
             package,
             startSource: _lastSourceIndex,
-            onProgress: (progress) {
-              if (!mounted) return;
-              setState(() => _progress = progress);
-            },
-            isPaused: () => _pauseRequested,
+            onProgress: _onProgress,
+            isPaused: () => _pauseRequested || _cancelRequested,
           );
       if (!mounted) return;
-      if (outcome.paused) {
-        setState(() {
-          _downloading = false;
-          _pauseRequested = false;
-        });
-        showToast(context, '已暂停，进度保留；点继续下载可以接着下。');
+      if (_cancelRequested) {
+        setState(() => _downloading = false);
+        await _cancelDownload(notify: false);
         return;
       }
       setState(() => _downloading = false);
-      final result = await ref.read(appUpdaterProvider).install(outcome.path!);
-      if (!mounted) return;
-      // 0.14.2：安装失败保留具体原因（无权限 / 拉起失败），
-      // 浏览器兜底入口常驻在页面与弹窗上，不再用一次性对话框。
-      if (!result.ok) {
-        setState(() => _installResult = result);
+      if (outcome.cancelled) {
+        await _cancelDownload(notify: false);
+        return;
+      }
+      if (outcome.paused) {
+        if (!_backgroundAvailable) {
+          _applyLocalOutcome(package, status: UpdateDownloadStatus.paused);
+        }
+        setState(() => _pauseRequested = false);
+        showToast(context, '已暂停，进度保留；点继续下载可以接着下。');
+        return;
+      }
+      // 原生前台服务在 App 前台时会自己拉起安装器，这里只在
+      // 「没有后台能力」（iOS/旧安装包/原生没起来）时按老路径安装。
+      if (!_backgroundAvailable) {
+        _applyLocalOutcome(
+          package,
+          status: UpdateDownloadStatus.readyToInstall,
+          path: outcome.path,
+        );
+        setState(() => _installing = true);
+        final result = await ref.read(appUpdaterProvider).install(outcome.path!);
+        if (!mounted) return;
+        setState(() {
+          _installing = false;
+          // 0.14.2：安装失败保留具体原因（无权限 / 拉起失败），
+          // 浏览器兜底入口常驻在页面与弹窗上，不再用一次性对话框。
+          _installResult = result.ok ? null : result;
+        });
       }
     } on DownloadFailure catch (error) {
       if (!mounted) return;
@@ -118,6 +328,14 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
         _pauseRequested = false;
         _downloadFailure = error;
       });
+      if (!_backgroundAvailable) {
+        _applyLocalOutcome(
+          package,
+          status: UpdateDownloadStatus.failed,
+          message: error.message,
+          kind: error.kind,
+        );
+      }
     } on Object {
       if (!mounted) return;
       setState(() {
@@ -125,7 +343,57 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
         _pauseRequested = false;
         _downloadFailure = const DownloadFailure('下载中断，进度已保留，可以重试。');
       });
+      if (!_backgroundAvailable) {
+        _applyLocalOutcome(
+          package,
+          status: UpdateDownloadStatus.failed,
+          message: '下载中断，进度已保留，可以重试。',
+        );
+      }
     }
+  }
+
+  Future<void> _pauseDownload() async {
+    if (_pauseRequested) return;
+    setState(() => _pauseRequested = true);
+    if (_backgroundAvailable) {
+      await _inspector?.pauseBackgroundDownload();
+    }
+  }
+
+  /// 取消：删掉半成品与断点，状态回到「未开始」。
+  Future<void> _cancelDownload({bool notify = true}) async {
+    setState(() {
+      _pauseRequested = true;
+      _cancelRequested = true;
+    });
+    await _inspector?.cancelBackgroundDownload();
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _pauseRequested = false;
+      _cancelRequested = false;
+      _downloadFailure = null;
+      _installResult = null;
+      _reducer.reset();
+    });
+    if (notify) showToast(context, '已取消下载，未完成的安装包已删除。');
+  }
+
+  /// 待安装状态下手动打开安装器（自动拉起被系统拦掉时的兜底）。
+  Future<void> _installNow() async {
+    final path = _snapshot?.path;
+    if (path == null || _installing) return;
+    setState(() {
+      _installing = true;
+      _installResult = null;
+    });
+    final result = await ref.read(appUpdaterProvider).install(path);
+    if (!mounted) return;
+    setState(() {
+      _installing = false;
+      _installResult = result.ok ? null : result;
+    });
   }
 
   void _switchSource() {
@@ -156,12 +424,12 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     return '剩余约 ${(remaining.inSeconds / 60).ceil()} 分钟';
   }
 
-  String _progressLine(DownloadProgress progress) {
-    final source = progress.sourceCount <= 1
+  String _progressLine(DownloadSnapshot snapshot) {
+    final source = snapshot.sourceCount <= 1
         ? '直连'
-        : '来源 ${progress.sourceIndex + 1}/${progress.sourceCount}';
-    return '${_formatBytes(progress.received)} / ${_formatBytes(progress.total)}'
-        ' · ${_formatSpeed(progress.speed)} · ${_formatRemaining(progress.remaining)} · $source';
+        : '来源 ${snapshot.sourceIndex + 1}/${snapshot.sourceCount}';
+    return '${_formatBytes(snapshot.received)} / ${_formatBytes(snapshot.total)}'
+        ' · ${_formatSpeed(snapshot.speed)} · ${_formatRemaining(snapshot.remaining)} · $source';
   }
 
   Future<void> _openDownloadPage() async {
@@ -176,6 +444,225 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
       icon: const Icon(Icons.open_in_browser, size: 18),
       label: const Text('用浏览器打开下载页'),
       style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+    );
+  }
+
+  /// 通知权限被关：进度看不到，但仍能继续下载，给一条明确的恢复入口。
+  Widget _notificationEntry() {
+    if (_notificationGranted != false) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          Icon(Icons.notifications_off_outlined, size: 16, color: scheme.error),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '通知权限没开，通知栏看不到下载进度（下载仍会继续）。',
+              key: const ValueKey('notification-hint'),
+              style: TextStyle(fontSize: 12, color: scheme.error),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('open-notification-settings'),
+            onPressed: () =>
+                ref.read(updateNotificationPermissionProvider).openSettings(),
+            child: const Text('去开启'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 当前下载状态区块：状态词 + 进度条 + 细节 + 操作按钮。
+  Widget _statusSection(UpdateCheck check) {
+    final scheme = Theme.of(context).colorScheme;
+    final snapshot = _snapshot;
+    final busy = _downloading;
+    // 刚点下载、还没收到第一条进度时也算「下载中」，别让按钮空转没反馈。
+    final status = snapshot?.status ??
+        (busy ? UpdateDownloadStatus.downloading : UpdateDownloadStatus.idle);
+    final showProgress = status != UpdateDownloadStatus.idle;
+
+    final List<Widget> buttons = [];
+    switch (status) {
+      case UpdateDownloadStatus.idle:
+      case UpdateDownloadStatus.cancelled:
+        buttons.add(
+          FilledButton.icon(
+            onPressed: busy ? null : () => _downloadAndInstall(),
+            icon: Icon(snapshot == null ? Icons.download : Icons.play_arrow),
+            label: Text(
+              check.isForced == true ? '立即更新' : '下载并安装',
+            ),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+          ),
+        );
+      case UpdateDownloadStatus.downloading:
+      case UpdateDownloadStatus.verifying:
+        buttons.add(
+          OutlinedButton.icon(
+            key: const ValueKey('pause-download'),
+            onPressed: _pauseRequested || status == UpdateDownloadStatus.verifying
+                ? null
+                : _pauseDownload,
+            icon: const Icon(Icons.pause),
+            label: Text(_pauseRequested ? '正在暂停…' : '暂停'),
+          ),
+        );
+        buttons.add(
+          TextButton.icon(
+            key: const ValueKey('cancel-download'),
+            onPressed: _cancelDownload,
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('取消下载'),
+          ),
+        );
+      case UpdateDownloadStatus.paused:
+        buttons.add(
+          FilledButton.icon(
+            key: const ValueKey('resume-download'),
+            onPressed: busy ? null : () => _downloadAndInstall(),
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('继续下载'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+          ),
+        );
+        buttons.add(
+          TextButton.icon(
+            key: const ValueKey('cancel-download'),
+            onPressed: _cancelDownload,
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('取消下载'),
+          ),
+        );
+      case UpdateDownloadStatus.failed:
+        buttons.add(
+          FilledButton.icon(
+            key: const ValueKey('resume-download'),
+            onPressed: busy ? null : () => _downloadAndInstall(),
+            icon: const Icon(Icons.refresh),
+            label: const Text('继续下载'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+          ),
+        );
+        if ((_package?.sources.length ?? 1) > 1) {
+          buttons.add(
+            OutlinedButton.icon(
+              onPressed: busy ? null : _switchSource,
+              icon: const Icon(Icons.swap_horiz),
+              label: const Text('换一个源继续'),
+            ),
+          );
+        }
+        buttons.add(
+          TextButton.icon(
+            key: const ValueKey('cancel-download'),
+            onPressed: _cancelDownload,
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('取消下载'),
+          ),
+        );
+      case UpdateDownloadStatus.readyToInstall:
+        buttons.add(
+          FilledButton.icon(
+            key: const ValueKey('install-now'),
+            onPressed: _installing ? null : _installNow,
+            icon: const Icon(Icons.install_mobile),
+            label: const Text('打开安装器'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+          ),
+        );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showProgress) ...[
+          Row(
+            children: [
+              Text(
+                status.label,
+                key: const ValueKey('download-status'),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (status == UpdateDownloadStatus.downloading &&
+                  snapshot != null &&
+                  snapshot.total > 0)
+                Text(
+                  '${(snapshot.fraction * 100).toStringAsFixed(0)}%',
+                  style: TextStyle(fontSize: 12, color: scheme.primary),
+                ),
+              const Spacer(),
+              if (_downloading && status.isActive)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: status == UpdateDownloadStatus.verifying ||
+                    snapshot == null ||
+                    snapshot.total <= 0
+                ? null
+                : snapshot.fraction,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            snapshot == null
+                ? '正在连接下载源…'
+                : (status == UpdateDownloadStatus.verifying
+                      ? '正在计算 sha1，校验通过后即可安装…'
+                      : (status == UpdateDownloadStatus.readyToInstall
+                            ? '安装包已下载并校验通过（${_formatBytes(snapshot.received)}）。'
+                            : _progressLine(snapshot))),
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          if (status == UpdateDownloadStatus.paused &&
+              snapshot?.message != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                snapshot!.message!,
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
+            ),
+          // 安装器被系统/权限拦住时，原生会带一句话回来，别让用户以为已经好了。
+          if (status == UpdateDownloadStatus.readyToInstall &&
+              snapshot?.message != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                snapshot!.message!,
+                key: const ValueKey('install-hint'),
+                style: TextStyle(fontSize: 12, color: scheme.error),
+              ),
+            ),
+          const SizedBox(height: 10),
+        ],
+        ...buttons.map(
+          (button) => Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SizedBox(width: double.infinity, child: button),
+          ),
+        ),
+      ],
     );
   }
 
@@ -348,63 +835,17 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
               ),
             ],
             const SizedBox(height: 16),
-            if (_downloading) ...[
-              LinearProgressIndicator(value: _progress?.fraction),
-              const SizedBox(height: 6),
-              Text(
-                _progress == null ? '正在连接下载源…' : _progressLine(_progress!),
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _pauseRequested
-                    ? null
-                    : () => setState(() => _pauseRequested = true),
-                icon: const Icon(Icons.pause),
-                label: Text(_pauseRequested ? '正在暂停…' : '暂停'),
-              ),
-            ] else ...[
-              if (_progress != null && _progress!.received > 0) ...[
-                LinearProgressIndicator(value: _progress!.fraction),
-                const SizedBox(height: 6),
-                Text(
-                  '已保留进度：${_progressLine(_progress!)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 8),
-              ],
-              FilledButton.icon(
-                onPressed: () => _downloadAndInstall(),
-                icon: Icon(
-                  _progress == null ? Icons.download : Icons.play_arrow,
-                ),
-                label: Text(
-                  _progress == null
-                      ? (check?.isForced == true ? '立即更新' : '下载并安装')
-                      : '继续下载',
-                ),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                ),
-              ),
-              if (_downloadFailure != null) ...[
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _switchSource,
-                  icon: const Icon(Icons.swap_horiz),
-                  label: const Text('换一个源继续'),
-                ),
-              ],
-            ],
+            _statusSection(check!),
+            _notificationEntry(),
             const SizedBox(height: 8),
             _browserEntry(),
             const SizedBox(height: 8),
             Text(
               '下载完成后会校验 sha1；校验不通过会删除文件并要求重试。'
-              'Android 首次安装需要允许「安装未知应用」。'
+              'Android 下载走系统的前台服务：切到后台、锁屏都会继续下，'
+              '通知栏能看进度并暂停/继续，权限只用于这件事。'
+              '部分机型（多为国产 ROM）需要在系统设置里允许「后台运行」才不会被清理，'
+              '本应用不申请电池优化白名单。'
               '应用内更新失败时，可用上面的浏览器入口兜底。',
               style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
             ),
@@ -419,7 +860,6 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
     );
   }
 }
-
 /// 启动时静默检查：失败不打扰；有更新且未在 24h 内提示过才弹窗。
 Future<void> runStartupUpdateCheck(BuildContext context, WidgetRef ref) async {
   try {
