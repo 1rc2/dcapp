@@ -131,6 +131,10 @@ class QuizController extends ChangeNotifier {
 
   bool get hasFailedCommit => _failedCommit != null;
 
+  /// 选项洗牌的会话盐：同一个词在不同局、不同阶梯出现时，选项顺序与干扰项都不同，
+  /// 避免用户记住「第 3 个选项是对的」而不是记住词义。
+  final int _optionSalt = math.Random().nextInt(1 << 32);
+
   /// 下一题的防抖：快速连点不能跳过题目。
   DateTime? _lastAdvanceAt;
 
@@ -228,6 +232,16 @@ class QuizController extends ChangeNotifier {
   /// 反馈是否是「结算那次」：决定要不要显示「下次 X 天后」。
   bool get willSettle =>
       _pendingCard != null ? _pendingSettles : settledThisAnswer;
+
+  /// 答错时：这个词本局还会不会再出现（回炉）。
+  ///
+  /// 只有「本局还有剩余阶梯 / 已插入回炉卡」才会再考；否则这词本局结束，
+  /// 由 SM-2 排到明天。反馈里说清楚，用户不会以为答错了没被记录。
+  bool get wrongWillRepeat {
+    final card = lastAnswer?.card;
+    if (card == null || settledThisAnswer) return false;
+    return session?.hasRemainingSlots(card.item.id) ?? false;
+  }
 
   /// 结算那次的间隔预览（用户改选档位会即时变化）。
   int? get intervalPreview {
@@ -338,9 +352,15 @@ class QuizController extends ChangeNotifier {
               dueToday: summary.dueToday,
               totalNewLimit: summary.totalNewLimit,
             );
+        // 「恢复新词」写进偏好的是**所有词书配额之和**，但开局必须按当前这本
+        // 词书自己的上限收敛，否则一本 20 词的书一局会被塞进 40+ 个新词，
+        // 既破坏多词书隔离，也让计划页与开局题量对不上。
         final newQuota = deferredNew
             ? 0
-            : (todayOverride ?? overview.newRemaining);
+            : math.min(
+                todayOverride ?? overview.newRemaining,
+                overview.book.dailyNewLimit,
+              );
         deferNotice = deferredNew
             ? '待复习积压，今天默认先排复习、不学新词（配额没改）。'
                 '想学新词可以去计划页点「恢复新词」。'
@@ -402,7 +422,11 @@ class QuizController extends ChangeNotifier {
         _fail('可用单词不足，凑不出这一局。');
         return;
       }
-      session = RepetitionSession(queue);
+      session = RepetitionSession(
+        queue,
+        preferences: preferences,
+        speechAvailable: speechAvailable,
+      );
       _deferredWords = math.max(0, _pool.length - session!.totalWords);
       if (_deferredWords > 0) {
         truncationNotice =
@@ -508,10 +532,17 @@ class QuizController extends ChangeNotifier {
       if (text.isNotEmpty && text != correct) candidates.add(text);
     }
     final list = candidates.toList(growable: true);
-    list.shuffle(math.Random(current.item.id.hashCode));
+    // 种子带上「第几次出现 / 题型 / 本局盐」：同一词在重复阶梯里不会复用同一套选项顺序。
+    final seed = Object.hash(
+      current.item.id,
+      current.occurrence,
+      current.type.index,
+      _optionSalt,
+    );
+    list.shuffle(math.Random(seed));
     final optionCount = preferences.optionCount == 3 ? 3 : 4;
     options = [correct, ...list.take(optionCount - 1)];
-    options.shuffle(math.Random(current.type.index + current.item.id.hashCode));
+    options.shuffle(math.Random(seed ^ 0x5DEECE66D));
     correctOption = correct;
   }
 

@@ -918,6 +918,18 @@ class _FeedbackPanel extends StatelessWidget {
                 const _RatingTag(label: '忘记', tone: _RatingTone.forgot),
             ],
           ),
+          // 答错后说清楚「这词还会不会再来」：回炉与结算的去向不同，别让用户猜。
+          if (!correct)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                controller.wrongWillRepeat
+                    ? '这个词本局还会再考一次（答错不结算，本局内回炉）。'
+                    : '这个词本局结束，明天会重新排一次。',
+                key: const ValueKey('wrong-repeat-notice'),
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
           const SizedBox(height: 8),
           Row(
             children: [

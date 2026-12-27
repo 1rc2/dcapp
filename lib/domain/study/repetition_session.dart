@@ -75,14 +75,28 @@ class RepetitionSession {
   RepetitionSession(
     Iterable<StudyCard> cards, {
     this.settings = RepetitionSettings.defaults,
-  })  : _queue = List<StudyCard>.of(cards),
-        _runs = {
-          for (final card in cards) card.item.id: _WordRun(),
-        };
+    this.preferences = LearningPreferences.defaults,
+    this.speechAvailable = false,
+  }) : _queue = List<StudyCard>.of(cards) {
+    for (final card in _queue) {
+      _runs.putIfAbsent(card.item.id, _WordRun.new);
+      _itemsById.putIfAbsent(card.item.id, () => card.item);
+    }
+  }
 
   final RepetitionSettings settings;
+
+  /// 回炉卡也要遵守题型开关与拼写范围，不能在关掉拼写后突然出拼写题。
+  final LearningPreferences preferences;
+
+  /// 回炉卡选听音题型时需要知道设备到底有没有语音。
+  final bool speechAvailable;
+
   final List<StudyCard> _queue;
-  final Map<String, _WordRun> _runs;
+  final Map<String, _WordRun> _runs = {};
+
+  /// 本局出现过的词，回炉判断题要拿「别的词的释义」当干扰项。
+  final Map<String, WordItem> _itemsById = {};
   final List<StudyCard> _answeredCards = [];
   final Set<int> _answeredIndices = {};
   int _cursor = 0;
@@ -206,15 +220,34 @@ class RepetitionSession {
     run.replayUsed = true;
     _queue.insert(
       math.min(insertAt, _queue.length),
-      StudyCard(
+      _buildReplayCard(answered),
+    );
+  }
+
+  /// 答错后补的回炉卡：题型必须与刚答过的不同，且必须遵守题型开关。
+  ///
+  /// 以前无论开关如何都用「拼写」兜底，关掉拼写后仍会冒出拼写题。
+  StudyCard _buildReplayCard(StudyCard answered) {
+    final type = _fallbackType(answered);
+    final occurrence = answered.occurrence + 1;
+    if (type == QuestionType.judge) {
+      final judge = _buildJudge(answered.item, _itemsById.values.toList(), occurrence);
+      return StudyCard(
         item: answered.item,
-        type: _fallbackProduceType(answered),
+        type: type,
         isNew: answered.isNew,
-        occurrence: answered.occurrence + 1,
-        judgePairCorrect: answered.judgePairCorrect,
-        judgeDefinitionText: answered.judgeDefinitionText,
+        occurrence: occurrence,
+        judgePairCorrect: judge.paired,
+        judgeDefinitionText: judge.text,
         isReplay: true,
-      ),
+      );
+    }
+    return StudyCard(
+      item: answered.item,
+      type: type,
+      isNew: answered.isNew,
+      occurrence: occurrence,
+      isReplay: true,
     );
   }
 
@@ -232,11 +265,27 @@ class RepetitionSession {
     return null;
   }
 
-  /// 回炉题型：与刚答过的题型不同，优先拼写/判断。
-  QuestionType _fallbackProduceType(StudyCard answered) {
-    if (answered.type == QuestionType.spelling) return QuestionType.judge;
-    if (answered.type == QuestionType.judge) return QuestionType.spelling;
-    return QuestionType.spelling;
+  /// 回炉题型：优先用产出档（拼写类），不可用或与刚答过的题型重复时
+  /// 退到回忆档，词量实在不够才用判断题（判断题始终可用）。
+  QuestionType _fallbackType(StudyCard answered) {
+    final produce = _produceType(
+      answered.item,
+      preferences: preferences,
+      speechAvailable: speechAvailable,
+      isNew: answered.isNew,
+    );
+    if (produce != answered.type) return produce;
+    // 词量够才敢出选择题：否则选项凑不出干扰项，反而变成「只有一个选项」。
+    if (_itemsById.length >= preferences.optionCount) {
+      final recall = _recallType(
+        answered.item,
+        preferences: preferences,
+        speechAvailable: speechAvailable,
+        parity: answered.occurrence + 1,
+      );
+      if (recall != answered.type) return recall;
+    }
+    return QuestionType.judge;
   }
 
   List<StudyCard> get answeredCards => List.unmodifiable(_answeredCards);
@@ -428,16 +477,16 @@ List<StudyCard> _ladderFor(
   final cards = <StudyCard>[];
   for (var occurrence = 0; occurrence < types.length; occurrence++) {
     final type = types[occurrence];
-    final useJudge = type == QuestionType.judge;
+    final judge =
+        type == QuestionType.judge ? _buildJudge(item, pool, occurrence) : null;
     cards.add(
       StudyCard(
         item: item,
         type: type,
         isNew: isNew,
         occurrence: occurrence,
-        judgePairCorrect: useJudge ? _judgeIsTrue(item, occurrence) : true,
-        judgeDefinitionText:
-            useJudge ? _judgeDefinition(item, pool, occurrence) : null,
+        judgePairCorrect: judge?.paired ?? true,
+        judgeDefinitionText: judge?.text,
       ),
     );
   }
@@ -526,18 +575,31 @@ QuestionType _alternateType(
   };
 }
 
-bool _judgeIsTrue(WordItem item, int occurrence) =>
-    (item.wordKey.hashCode + occurrence).isEven;
-
-String _judgeDefinition(WordItem item, List<WordItem> pool, int occurrence) {
+/// 生成一条判断题的「展示释义 + 是否配对」。
+///
+/// 关键约束：**展示的释义与配对标记必须同源**。以前先掷「配不配对」再找释义，
+/// 词量只有 1 个或所有释义重复时找不到「别的释义」，会出现
+/// 「显示自己的释义、却要求答不配对」的无解题。现在找不到别的释义时一律判为配对。
+({String text, bool paired}) _buildJudge(
+  WordItem item,
+  List<WordItem> pool,
+  int seed,
+) {
   final own = item.primaryDefinition?.text ?? '';
-  if (_judgeIsTrue(item, occurrence)) return own;
+  if (own.isEmpty) return (text: own, paired: true);
+
+  final others = <String>[];
   for (final other in pool) {
     if (other.id == item.id) continue;
     final text = other.primaryDefinition?.text;
-    if (text != null && text.isNotEmpty && text != own) return text;
+    if (text != null && text.isNotEmpty && text != own) others.add(text);
   }
-  return own;
+  if (others.isEmpty) return (text: own, paired: true);
+
+  // 一半出真、一半出假；同一局内按 seed（第几次出现）可复现。
+  final wantFalse = (item.wordKey.hashCode + seed).isEven;
+  if (!wantFalse) return (text: own, paired: true);
+  return (text: others[seed % others.length], paired: false);
 }
 
 /// 贪心排布：优先插「距上次出现 ≥ minGap 张」的卡；排不下放宽到 1 张；

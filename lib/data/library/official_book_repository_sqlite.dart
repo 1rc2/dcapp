@@ -122,7 +122,8 @@ class SqliteOfficialBookRepository implements OfficialBookRepository {
       '''SELECT word_book_id AS book_id,
                 COALESCE(SUM(CASE WHEN status IN ('learning','review','mastered') THEN 1 ELSE 0 END), 0) AS learned,
                 COALESCE(SUM(CASE WHEN next_review_at IS NOT NULL AND next_review_at <= ?
-                                   AND status <> 'suspended' THEN 1 ELSE 0 END), 0) AS due
+                                   AND status <> 'suspended'
+                                   AND cut_at IS NULL THEN 1 ELSE 0 END), 0) AS due
          FROM word_item
          WHERE deleted_at IS NULL AND word_book_id IN ($placeholders)
          GROUP BY word_book_id''',

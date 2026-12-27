@@ -244,6 +244,29 @@ void main() {
     expect(cards.firstWhere((card) => card.id == 'official_cet6').learned, 0);
   });
 
+  test('词书库卡片的待复习数排除已斩词，与计划页口径一致', () async {
+    final added = await repository.addToPlan('official_cet4');
+    final db = await testDb.database.database;
+    // 一个到期词 + 一个到期但已斩的词。
+    await db.update(
+      'word_item',
+      {'status': 'review', 'next_review_at': 1000},
+      where: 'word_book_id = ? AND word_key = ?',
+      whereArgs: [added.userBookId, 'abandon'],
+    );
+    await db.update(
+      'word_item',
+      {'status': 'review', 'next_review_at': 1000, 'cut_at': 2000},
+      where: 'word_book_id = ? AND word_key = ?',
+      whereArgs: [added.userBookId, 'ability'],
+    );
+
+    final cards = await repository.list();
+    final cet4 = cards.firstWhere((card) => card.id == 'official_cet4');
+    expect(cet4.dueCount, 1, reason: '斩掉的词不进待复习，与计划页/统计页一致');
+    expect(cet4.learned, 2, reason: '已学计数仍包含斩词，历史不丢');
+  });
+
   test('移出后再删除：active 状态不允许直接删除', () async {
     final added = await repository.addToPlan('official_cet4');
     final bookRepository = SqliteWordBookRepository(

@@ -509,6 +509,8 @@ void main() {
     // 第 1 次出现不结算：不写库、不显示「下次 X 天后」。
     expect(committer.calls, isEmpty);
     expect(find.textContaining('下次'), findsNothing);
+    // 答错不结算：本局内回炉，反馈要讲清楚这词还会回来。
+    expect(find.textContaining('本局还会再考一次'), findsOneWidget);
 
     // 反馈态下再点另一个选项，不会重复判定。
     await tester.tap(optionOf('释义 word2'));
@@ -657,6 +659,25 @@ void main() {
       ),
     );
     expect(find.text('第 1/20 题'), findsOneWidget);
+  });
+
+  // 偏好里的今日新词覆盖值是「所有词书配额之和」，
+  // 开局必须按当前这本词书自己的上限收敛，否则一本小书会被塞进全部新词。
+  testWidgets('恢复新词按当前词书上限收敛：2 词上限就只出 2 个新词', (tester) async {
+    final items = [
+      for (var i = 0; i < 5; i++) testItem('w$i', 'word$i'),
+    ];
+    await pumpQuiz(
+      tester,
+      items: items,
+      book: testBook(dailyNewLimit: 2),
+      preferences: const LearningPreferences(
+        todayNewOverride: 40,
+        overrideDate: '2026-12-16',
+      ),
+    );
+    // 2 个新词 × 3 次阶梯 = 6 题，而不是 5 个词 × 3 = 15 题。
+    expect(find.text('第 1/6 题'), findsOneWidget);
   });
 
   testWidgets('拼写判分：忽略大小写与首尾空格，错一个字母算错', (tester) async {

@@ -111,4 +111,65 @@ void main() {
     expect(session.settledWords, 1);
     expect(session.isFinished, isTrue);
   });
+
+  test('判断题：找不到第二个词的释义时一律判「配对正确」，不出无解题', () {
+    final item = makeItem('a');
+    final prefs = LearningPreferences.defaults.copyWith(
+      spell: false,
+      listenSpell: false,
+    );
+    final queue = buildRepetitionQueue(
+      newWords: [item],
+      dueWords: const [],
+      speechAvailable: false,
+      preferences: prefs,
+    );
+    expect(queue, isNotEmpty);
+    for (final card in queue) {
+      expect(card.type, QuestionType.judge);
+      // 只有 1 个词：拿不到「别的释义」，就必须显示自己的释义并判配对。
+      expect(card.judgeDefinitionText, '释义 a');
+      expect(card.judgePairCorrect, isTrue);
+    }
+  });
+
+  test('关掉拼写后，答错回炉卡不会再冒出拼写题', () {
+    final item = makeItem('a');
+    final session = RepetitionSession(
+      [
+        StudyCard(
+          item: item,
+          type: QuestionType.definitionToWord,
+          occurrence: 0,
+        ),
+        StudyCard(
+          item: item,
+          type: QuestionType.judge,
+          occurrence: 1,
+          judgeDefinitionText: '释义 a',
+        ),
+      ],
+      preferences: LearningPreferences.defaults.copyWith(
+        spell: false,
+        listenSpell: false,
+      ),
+    );
+
+    expect(session.submit(rating: AnswerRating.forgot)!.settled, isFalse);
+    expect(session.submit(rating: AnswerRating.forgot)!.settled, isFalse);
+    // 最后一次机会用完了：补一张回炉卡，题型必须仍遵守「拼写关闭」。
+    final replay = session.current!;
+    expect(replay.isReplay, isTrue);
+    expect(replay.type, QuestionType.judge);
+    expect(replay.judgeDefinitionText, isNotEmpty);
+    expect(
+      replay.judgePairCorrect,
+      replay.judgeDefinitionText == '释义 a',
+      reason: '配对标记必须和展示的释义一致',
+    );
+
+    final last = session.submit(rating: AnswerRating.forgot)!;
+    expect(last.settled, isTrue);
+    expect(session.attemptsFor('a'), 3, reason: '回炉仍受每词 3 次上限约束');
+  });
 }
